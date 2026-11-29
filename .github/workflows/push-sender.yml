@@ -7,13 +7,14 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+  actions: write
 concurrency:
   group: push-sender
   cancel-in-progress: false
 jobs:
   send:
     runs-on: ubuntu-latest
-    timeout-minutes: 4
+    timeout-minutes: 9
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -25,3 +26,12 @@ jobs:
       - run: python tools/push/pushnewpost.py
         env:
           FIREBASE_SA_JSON: ${{ secrets.FIREBASE_SA_JSON }}
+      # Fallback: GitHub's */5 schedule fired zero times for hours, so each run
+      # re-dispatches itself ~5 min later. Sender is idempotent (Firestore _push/state).
+      - name: chain next run
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sleep 270
+          gh workflow run push-sender.yml -R ${{ github.repository }} --ref main
