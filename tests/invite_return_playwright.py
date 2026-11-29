@@ -5,7 +5,9 @@ Serves the repo with http.server, replaces backend.js with an in-memory stub
   1. NEW mom: signed out at #q/<id> -> Continue with Google -> city -> about ->
      Enter -> location.hash must be #q/<id>.
   2. EXISTING member (profile already saved): same start -> hash is #q/<id>.
+  Before sign-in the signed-out #q teaser + sign-in button must show, no "SunnyMom".
 Run: python tests/invite_return_playwright.py   (exit 1 on failure)
+     MS_BASE=https://host/path MS_SHOTS=dir python ...  runs against a deployed copy.
 """
 import http.server
 import os
@@ -35,6 +37,7 @@ STUB = """
   B.saveProfile = function (uid, doc) { profiles[uid] = doc; return Promise.resolve(); };
   B.getPost = function () { return Promise.resolve(null); };
   B.checkModerator = function () { return Promise.resolve(false); };
+  B.getPushPref = function () { return Promise.resolve({ notifyNewPosts: false, notifyReplies: false }); };
   window.Backend = new Proxy(B, { get: function (t, k) { return k in t ? t[k] : (typeof k === "string" ? F() : undefined); },
     set: function (t, k, v) { t[k] = v; return true; } });
 })();
@@ -56,16 +59,21 @@ def run_case(browser, base, existing):
         ctx.add_init_script("window.__seedProfile = true;")
     page = ctx.new_page()
     errs = []
-    page.on("pageerror", lambda e: errs.append(str(e)))
+    page.on("pageerror", lambda e: errs.append(str(e) + " @ " + (e.stack or "")[:300]))
     page.goto(base + "/#q/" + QID)
     page.wait_for_selector("#google-signin")
-    note = page.locator("#welcome-return").count()
+    note = page.locator("#q-teaser").count()
+    if "SunnyMom" in page.inner_text("#screen") or not note:
+        raise AssertionError("signed-out #q shows no teaser or the SunnyMom placeholder")
+    shots = os.environ.get("MS_SHOTS")
+    if shots:
+        page.screenshot(path=os.path.join(shots, "stub-%s-before.png" % ("existing" if existing else "new")))
     page.click("#google-signin")
     if not existing:
         try:
             page.wait_for_selector("#city-input", timeout=5000)
         except Exception:
-            print("DEBUG", page.evaluate("location.hash"), page.inner_text("#screen")[:300])
+            print("DEBUG", page.evaluate("location.hash"), errs, page.inner_text("#screen")[:300].replace("\n", " "))
             raise
         page.fill("#city-input", "Pune")
         page.click("[data-act=city-continue]")
@@ -77,14 +85,18 @@ def run_case(browser, base, existing):
         page.click("#enter-app")
     page.wait_for_timeout(600)
     h = page.evaluate("location.hash")
+    if shots:
+        page.screenshot(path=os.path.join(shots, "stub-%s-after.png" % ("existing" if existing else "new")))
     ctx.close()
     return h, note, errs
 
 
 def main():
-    srv = socketserver.TCPServer(("127.0.0.1", 0), Quiet)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
-    base = "http://127.0.0.1:%d" % srv.server_address[1]
+    base = os.environ.get("MS_BASE", "").rstrip("/")
+    if not base:
+        srv = socketserver.TCPServer(("127.0.0.1", 0), Quiet)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        base = "http://127.0.0.1:%d" % srv.server_address[1]
     ok = True
     with sync_playwright() as p:
         browser = p.chromium.launch()
@@ -95,7 +107,7 @@ def main():
                 h, note, errs = "ERROR " + str(e).splitlines()[0], 0, []
             good = h == "#q/" + QID
             ok = ok and good
-            print("%s: final hash=%s, sign-in line shown=%s, page errors=%s -> %s"
+            print("%s: final hash=%s, teaser shown=%s, page errors=%s -> %s"
                   % (name, h, bool(note), errs, "PASS" if good else "FAIL"))
         browser.close()
     print("RESULT:", "PASS" if ok else "FAIL")

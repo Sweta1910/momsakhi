@@ -871,6 +871,9 @@
   }
 
   V.welcome = function () {
+    // Live-site wording and Google-only buttons even before Backend.ready, so a
+    // signed-out mom never sees the demo phone path flash (deeplink-signedout).
+    var isRealMode = function () { return liveOrLoading(); };
     return { tab: null, html:
       '<div class="welcome view">' +
       '<div class="toran" aria-hidden="true"></div>' + mandala() +
@@ -905,7 +908,7 @@
   // 2026-10-14 open beta: no code is needed any more, so no banner (an old
   // ?invite= link just opens the welcome screen like any other visit).
   function returnNote() {
-    if (!isRealMode() || !peekReturn()) return "";
+    if (!liveOrLoading() || !peekReturn()) return "";
     return '<div class="card invite-banner" id="welcome-return" role="status"><span aria-hidden="true">\ud83d\udc8c</span><div><b>Sign in to read and reply to this mom\u2019s question</b>' +
       "<span>We\u2019ll bring you right back to it.</span></div></div>";
   }
@@ -1172,6 +1175,24 @@
   };
 
   var replyDraft = { pid: null, text: "", anon: null, nudge: null };
+  // Signed-out mom on a shared post link. Posts are members-only in
+  // firestore.rules (allow read: if isMember()), so show a teaser, not the post.
+  V.qteaser = function () {
+    return { tab: null, html:
+      '<div class="welcome view" id="q-teaser">' +
+      '<div class="toran" aria-hidden="true"></div>' + mandala() +
+      '<div class="welcome-hero">' +
+      '<div class="logo">' + logoMark() + '<span class="logo-word" style="font-size:28px">' + esc(BRAND.name) + "</span></div>" +
+      '<div class="card" style="padding:20px;margin:16px 0;text-align:left">' +
+      '<h2 style="margin:0 0 8px">A mom asked a question here \ud83d\udcac</h2>' +
+      "<p style=\"margin:0\">Moms in the circle are sharing what helped them. Sign in to read her question and add your reply \u2014 we\u2019ll bring you right back to it.</p></div></div>" +
+      '<div class="welcome-cta">' + signInErrorCard() + inAppCard() +
+      '<button class="btn btn-google btn-block" data-act="google-signin" id="google-signin" style="font-size:17px;padding:16px">' + googleIcon(20) + "<span>Sign in with Google to read &amp; reply</span></button>" +
+      '<p class="tiny" style="margin-top:10px">Free \u00b7 for moms \u00b7 kind and moderated. ' +
+      '<a href="#welcome" id="q-teaser-more">What is ' + esc(BRAND.name) + "?</a></p>" +
+      '<p class="tiny terms-line">By continuing you agree to our <a href="#privacy">Terms &amp; Privacy</a>.</p>' +
+      "</div></div>" };
+  };
   V.q = function (id) {
     var p = post(id);
     if (!p) return V.home();
@@ -1597,6 +1618,19 @@
   // is what actually allows reading/deleting reports and deleting others' posts.
   // Demo mode: everyone is a pretend moderator over reports kept in localStorage.
   function isRealMode() { return !!(window.Backend && window.Backend.isReal); }
+  // 2026-11-29 deeplink-signedout: a real Firebase config is present (the site is
+  // live), even before Backend.ready resolves. Until then isRealMode() is false and
+  // the old code painted the demo home ("SunnyMom", 0 posts) to signed-out moms.
+  function realConfigured() { var c = window.FIREBASE_CONFIG; return !!(c && c.apiKey); }
+  function liveOrLoading() { return isRealMode() || realConfigured(); }
+  var authKnown = false;
+  // Treat as signed out: live site, no user, and either auth has answered or this
+  // device has never held a member (store.memberUid) -- so a returning member
+  // does not see the welcome screen flash while Firebase restores her session.
+  function signedOut() {
+    if (!realConfigured() || (window.Backend && window.Backend.user)) return false;
+    return authKnown || !store.memberUid;
+  }
   function canModerate() { return isRealMode() ? modState.isMod : true; }
   function modReports() { return isRealMode() ? modState.reports : (store.reports || []); }
   // undefined = still loading, null = gone. Reported posts outside the feed's latest
@@ -1773,9 +1807,13 @@
         try { history.replaceState(null, "", "#" + r.name); } catch (_) { location.hash = "#" + r.name; }
       }
     }
-    if (r.name === "q" && isRealMode() && window.Backend && !window.Backend.user) {
-      rememberReturn("#q/" + encodeURIComponent(r.arg || ""));
-      r = { name: "welcome", arg: null };
+    if (signedOut() && r.name !== "welcome" && GATE_OPEN.indexOf(r.name) < 0) {
+      if (r.name === "q") {
+        rememberReturn("#q/" + encodeURIComponent(r.arg || ""));
+        r = { name: "qteaser", arg: r.arg };
+      } else {
+        r = { name: "welcome", arg: null };
+      }
     }
     var view = V[r.name] || V.home;
     var out = view(r.arg);
@@ -2116,6 +2154,7 @@
   var pendingSignInHandler = null;
 
   function signInWithGoogle(account, btn) {
+    if (realConfigured() && !isRealMode()) { toast("One moment\u2026 MomSakhi is still loading"); return; }
     if (window.Backend && window.Backend.isReal) {
       // 2026-10-27: Do NOT set btn.disabled = true here! Setting disabled destroys
       // the transient user activation in Chrome and Safari, immediately triggering
@@ -3258,6 +3297,7 @@
           }).catch(function (e) { handleSignInError(e, null); });
           window.Backend.onAuth(function(u) {
             window.Backend.user = u;
+            authKnown = true;
             // Mirror the saved push choice so the Me toggle matches every device.
             if (u && window.Backend.getPushPref) window.Backend.getPushPref(u.uid).then(function (pp) {
               if (store.notifyNewPosts !== pp.notifyNewPosts || store.notifyReplies !== pp.notifyReplies) {
