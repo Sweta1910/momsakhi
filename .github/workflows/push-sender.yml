@@ -1,0 +1,27 @@
+name: push-sender
+# FCM web push for new posts / replies / reactions. Separate from Pages deploy:
+# needs no pages/contents write permission and touches no site files.
+on:
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: push-sender
+  cancel-in-progress: false
+jobs:
+  send:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: tools/push/requirements.txt
+      - run: pip install -r tools/push/requirements.txt
+      - run: python tools/push/pushnewpost.py
+        env:
+          FIREBASE_SA_JSON: ${{ secrets.FIREBASE_SA_JSON }}
