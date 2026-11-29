@@ -1,0 +1,83 @@
+// In-memory stand-in for the three Firebase v10 ES modules backend.js imports
+// (app, auth, firestore) plus firebase-messaging, served by page.route in
+// tests/app_test_fixes_playwright.py. One module text exports everything; each
+// gstatic URL gets the same text. State lives on window.__fs so the test can
+// seed and inspect "Firestore". Only the calls backend.js makes are modelled.
+const W = window;
+const S = W.__fs = W.__fs || { docs: {}, listeners: [], user: null };
+export function initializeApp(c) { return { options: c }; }
+export function getAuth() { return { currentUser: S.user }; }
+export function connectAuthEmulator() {}
+export function connectFirestoreEmulator() {}
+export function getRedirectResult() { return Promise.resolve(null); }
+export function onAuthStateChanged(a, cb) { setTimeout(() => cb(S.user), 0); return () => {}; }
+export function signInWithPopup() { return Promise.reject(new Error("no popups in tests")); }
+export function signInWithRedirect() { return Promise.reject(new Error("no redirect in tests")); }
+export function signOut() { S.user = null; return Promise.resolve(); }
+export class GoogleAuthProvider { setCustomParameters() {} }
+export function getFirestore() { return {}; }
+const join = (parts) => parts.join("/").split("/").filter(Boolean).join("/");
+export function doc(db, ...p) { return { kind: "doc", path: join(p), id: join(p).split("/").pop() }; }
+export function collection(db, ...p) { return { kind: "col", path: join(p) }; }
+export function query(c, ...cons) { return { kind: "col", path: c.path, cons }; }
+export function where(f, op, v) { return { where: [f, op, v] }; }
+export function orderBy() { return {}; }
+export function limit() { return {}; }
+export function serverTimestamp() { return Date.now(); }
+export function increment(n) { return { __inc: n }; }
+export function arrayUnion(...v) { return { __union: v }; }
+export function arrayRemove(...v) { return { __remove: v }; }
+export const Timestamp = { fromMillis: (ms) => ({ toMillis: () => ms }) };
+function snapOf(path) {
+  const data = S.docs[path];
+  return { id: path.split("/").pop(), ref: doc(null, path), exists: () => data !== undefined, data: () => data && Object.assign({}, data) };
+}
+function colSnap(q) {
+  const pre = q.path + "/", n = q.path.split("/").length + 1;
+  let paths = Object.keys(S.docs).filter((k) => k.startsWith(pre) && k.split("/").length === n);
+  (q.cons || []).forEach((c) => { if (c.where) paths = paths.filter((k) => S.docs[k][c.where[0]] === c.where[2]); });
+  const docs = paths.map(snapOf);
+  return { docs, size: docs.length, forEach: (f) => docs.forEach(f) };
+}
+function fire() { S.listeners.forEach((l) => l()); }
+function apply(path, data, merge) {
+  const cur = merge ? Object.assign({}, S.docs[path] || {}) : {};
+  Object.keys(data).forEach((k) => {
+    const v = data[k];
+    if (v && v.__inc !== undefined) cur[k] = (cur[k] || 0) + v.__inc;
+    else if (k.indexOf(".") > 0) { const [a, b] = k.split("."); cur[a] = Object.assign({}, cur[a]); cur[a][b] = (cur[a][b] || 0) + (v.__inc || 0); }
+    else cur[k] = v;
+  });
+  S.docs[path] = cur;
+}
+const later = (f) => new Promise((r) => setTimeout(() => r(f()), 5));
+export function getDoc(r) { return later(() => snapOf(r.path)); }
+export function getDocs(q) { return later(() => colSnap(q)); }
+export function setDoc(r, d, o) { return later(() => { apply(r.path, d, o && o.merge); fire(); }); }
+export function updateDoc(r, d) { return later(() => { apply(r.path, d, true); fire(); }); }
+export function deleteDoc(r) { return later(() => { delete S.docs[r.path]; fire(); }); }
+let auto = 0;
+export function addDoc(c, d) { const id = "auto" + (++auto); return later(() => { apply(c.path + "/" + id, d); fire(); return doc(null, c.path, id); }); }
+export function writeBatch() {
+  const ops = [];
+  const b = {
+    set: (r, d, o) => { ops.push(() => apply(r.path, d, o && o.merge)); return b; },
+    update: (r, d) => { ops.push(() => apply(r.path, d, true)); return b; },
+    delete: (r) => { ops.push(() => { S.log = (S.log || []).concat(["delete " + r.path]); delete S.docs[r.path]; }); return b; },
+    commit: () => later(() => { ops.forEach((f) => f()); fire(); }),
+  };
+  return b;
+}
+export function onSnapshot(r, cb) {
+  const l = () => cb(r.kind === "doc" ? snapOf(r.path) : colSnap(r));
+  S.listeners.push(l); setTimeout(l, 0);
+  return () => { S.listeners = S.listeners.filter((x) => x !== l); };
+}
+// firebase-messaging: getToken insists on an ACTIVE worker, like the real SDK.
+export function getMessaging() { return {}; }
+export function getToken(m, opts) {
+  const reg = opts && opts.serviceWorkerRegistration;
+  if (!reg || !reg.active) return Promise.reject(new Error("Subscription failed - no active Service Worker"));
+  return Promise.resolve("tok-" + reg.scope.split("/").filter(Boolean).pop());
+}
+export function deleteToken() { return Promise.resolve(true); }

@@ -73,6 +73,14 @@
         delete s.waitlist;
         s.saved = (s.saved && typeof s.saved === "object") ? s.saved : {};
         s.customEvents = Array.isArray(s.customEvents) ? s.customEvents : [];
+        // Live site: demo-session leftovers (made-up posts, replies, reports, chats,
+        // "verified by phone") must never show; real data comes from Firestore.
+        var fc = window.FIREBASE_CONFIG;
+        if (fc && fc.apiKey) {
+          var f = freshStore();
+          ["posts", "answers", "reacted", "reports", "chats", "req", "rsvp", "customEvents", "verify", "authMethod"].forEach(function (k) { s[k] = f[k]; });
+          try { localStorage.setItem(STORE_KEY, JSON.stringify(s)); } catch (e) { /* private mode */ }
+        }
         return s;
       }
     } catch (e) { /* private mode or bad JSON: start fresh */ }
@@ -730,7 +738,7 @@
       (p.intent === "vent" ? '<span class="tag marigold">\ud83e\udec2 Just venting</span>' : "") +
       (p.intent === "advice" ? '<span class="tag teal">\u2753 Question</span>' : "") +
       (p.intent === "experience" ? '<span class="tag plum">\ud83c\udf31 Experience</span>' : "") +
-      (p.intent === "experience" ? '<button class="icon-btn share-btn" data-act="share-post" data-id="' + p.id + '" aria-label="Share this tip" style="margin-left:auto;width:30px;height:30px;padding:5px;box-shadow:none;background:transparent">' + icon("share") + "</button>" : "") +
+      ('<button class="icon-btn share-btn" data-act="share-post" data-id="' + p.id + '" aria-label="' + (p.intent === "experience" ? "Share this tip" : "Share this post") + '" style="margin-left:auto;width:30px;height:30px;padding:5px;box-shadow:none;background:transparent">' + icon("share") + "</button>") +
       '</div>' +
       "<h3>" + esc(p.title) + "</h3>" +
       (p.body ? '<p class="body ' + (opts.full ? "" : "clamp") + '">' + esc(p.body) + "</p>" : "") +
@@ -1559,7 +1567,7 @@
 
   V.me = function () {
     var p = store.profile;
-    var authMethodLabel = (store.authMethod === "google" || store.verify.google) ? "Google" : "phone";
+    var authMethodLabel = signInLabel();
     var policy = [
       ["mutual", "Only moms I've said hi to", "Recommended · chat after a mutual hello"],
       ["verified", "Any signed-in mom", "Anyone signed in can send a chat request"],
@@ -1617,6 +1625,17 @@
   // Firebase console). Hiding the screen is cosmetic -- firestore.rules isModerator()
   // is what actually allows reading/deleting reports and deleting others' posts.
   // Demo mode: everyone is a pretend moderator over reports kept in localStorage.
+  // Me page "Signed in with ...": on the live site from the real Firebase user's
+  // provider, never from the demo store (which once said "phone" for Google moms).
+  function signInLabel() {
+    if (!liveOrLoading()) return (store.authMethod === "google" || store.verify.google) ? "Google" : "phone";
+    var u = window.Backend && window.Backend.user;
+    if (!u) return "\u2026";
+    var ids = (u.providerData || []).map(function (d) { return d && d.providerId; });
+    if (ids.indexOf("google.com") >= 0) return "Google";
+    if (ids.indexOf("phone") >= 0 || u.phoneNumber) return "phone";
+    return ids[0] ? String(ids[0]).replace(/\.com$/, "") : "Google";
+  }
   function isRealMode() { return !!(window.Backend && window.Backend.isReal); }
   // 2026-11-29 deeplink-signedout: a real Firebase config is present (the site is
   // live), even before Backend.ready resolves. Until then isRealMode() is false and
@@ -2671,6 +2690,7 @@
         var items = '';
         if (canEdit) {
           items += '<button class="sheet-item" data-act="answer-edit" data-pid="' + pid + '" data-id="' + rid + '">' + icon("edit") + "<span>Edit reply<small>Make changes to " + (isMine ? "your" : "this") + " reply</small></span></button>";
+          items += '<button class="sheet-item danger" data-act="answer-delete" data-pid="' + pid + '" data-id="' + rid + '" id="answer-delete">' + icon("trash") + "<span>Delete reply<small>Remove " + (isMine ? "your" : "this") + " reply for good</small></span></button>";
         }
         if (!isMine) {
           items += '<button class="sheet-item" data-act="report-start" data-label="this reply">' + icon("flag") + "<span>Report this reply<small>Unkind, unsafe, spam or not from a mom</small></span></button>";
@@ -2695,6 +2715,25 @@
                    '</div></div>';
         openSheet(html);
         break;
+      }
+      case "answer-delete": {
+        if (!window.confirm("Delete this reply? This can't be undone.")) break;
+        var dpid2 = el.getAttribute("data-pid"), drid = el.getAttribute("data-id");
+        if (liveOrLoading()) {
+          if (!isRealMode()) { toast("Still connecting \u2014 try again in a moment"); break; }
+          var dp2 = post(dpid2);
+          var dans = dp2 ? answersFor(dp2).filter(function (a) { return a.id === drid; })[0] : null;
+          busy(el);
+          window.Backend.deleteReply(dpid2, drid, !!(dans && dans.anon)).then(function () {
+            var B2 = window.Backend;
+            if (B2._currentReplies) B2._currentReplies = B2._currentReplies.filter(function (a) { return a.id !== drid; });
+            if (store.myAnon) { delete store.myAnon[dpid2 + "_" + drid]; save(); }
+            closeSheet(); rerender(); toast("Reply deleted");
+          }).catch(failToast("delete your reply", el));
+          break;
+        }
+        if (store.answers[dpid2]) store.answers[dpid2] = store.answers[dpid2].filter(function (a) { return a.id !== drid; });
+        save(); closeSheet(); rerender(); toast("Reply deleted"); break;
       }
       case "answer-save": {
         var pid = el.getAttribute("data-pid");
@@ -2770,7 +2809,8 @@
         if (!window.confirm("Delete this post? This can't be undone.")) break;
         var dpid = el.getAttribute("data-id");
         var dB = window.Backend;
-        if (isRealMode()) {
+        if (liveOrLoading()) {
+          if (!isRealMode()) { toast("Still connecting \u2014 try again in a moment"); break; }
           busy(el);
           // Moderators cascade (replies + reports); an author can only delete her own post
           // (rules stop her deleting other moms' replies or reading reports).
@@ -2888,7 +2928,8 @@
         // Web Share where there is one; else copy the link; else WhatsApp. Only a
         // link and a generic line go out: no title, body or name.
         var shareUrl = appLink(location) + "#q/" + el.getAttribute("data-id");
-        var shareText = "A mom shared what worked for her on " + BRAND.name + " 🌱";
+        var sp = post(el.getAttribute("data-id"));
+        var shareText = (sp && sp.intent === "experience") ? "A mom shared what worked for her on " + BRAND.name + " 🌱" : "A mom could use some support on " + BRAND.name + " 💛";
         var wa = function () { window.open("https://wa.me/?text=" + encodeURIComponent(shareText + " " + shareUrl), "_blank"); };
         if (navigator.share) navigator.share({ title: BRAND.name, text: shareText, url: shareUrl }).catch(function () { /* closed */ });
         else if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(shareUrl).then(function () { toast("Link copied ✓"); }, wa);

@@ -39,6 +39,7 @@
     getPost: null,
     removePost: null,
     deletePost: null,
+    deleteReply: null,
     setReaction: null,
     listenMyReactions: null,
     addFeedback: null,
@@ -353,11 +354,31 @@
       // Author "Delete post": her own post (and, if anonymous, her private author
       // record) in one batch. Other moms' replies stay orphaned: rules only let a
       // moderator delete those, and the feed reads posts so they are never shown.
+      // anon comes from the post doc itself (the feed cache can miss a post opened by
+      // link), and the promise resolves only once the post is really gone.
       Backend.deletePost = function(postId, anon) {
-        var batch = writeBatch(db);
-        batch.delete(doc(db, "posts", postId));
-        if (anon) batch.delete(doc(db, "postAuthors", postId));
-        return batch.commit();
+        var ref = doc(db, "posts", postId);
+        return getDoc(ref).then(function(snap) {
+          if (!snap.exists()) return;
+          var batch = writeBatch(db);
+          batch.delete(ref);
+          if (anon || (snap.data() || {}).anon === true) batch.delete(doc(db, "postAuthors", postId));
+          return batch.commit();
+        }).then(function() { return getDoc(ref); }).then(function(after) {
+          if (after.exists()) throw new Error("The post is still there");
+        });
+      };
+      // Author (or moderator) "Delete reply": the reply and, if anonymous, its
+      // private author record. replyCount only ever counts up (rules), so it stays.
+      Backend.deleteReply = function(postId, replyId, anon) {
+        var ref = doc(db, "posts", postId, "replies", replyId);
+        return getDoc(ref).then(function(snap) {
+          if (!snap.exists()) return;
+          var batch = writeBatch(db);
+          batch.delete(ref);
+          if ((anon || (snap.data() || {}).anon === true)) batch.delete(doc(db, "postAuthors", postId, "replies", replyId));
+          return batch.commit();
+        });
       };
 
       // ---- Reactions (see the long comment in firestore.rules). One batch writes
@@ -534,6 +555,20 @@
       // mom taps the toggle (never on page load). The worker is registered with a
       // RELATIVE url + scope so it works under /momsakhi-signin-test/ as well as /.
       var pushToken = null;
+      // Resolves with reg once its worker is activated (the FCM-scope equivalent of
+      // navigator.serviceWorker.ready, which only tracks the page's own sw.js).
+      function swActive(reg) {
+        if (reg.active) return Promise.resolve(reg);
+        var w = reg.installing || reg.waiting;
+        if (!w) return navigator.serviceWorker.ready.then(function() { return reg; });
+        return new Promise(function(res, rej) {
+          var t = setTimeout(function() { rej(new Error("Notification service didn't start")); }, 15000);
+          w.addEventListener("statechange", function() {
+            if (w.state === "activated") { clearTimeout(t); res(reg); }
+            else if (w.state === "redundant") { clearTimeout(t); rej(new Error("Notification service failed to start")); }
+          });
+        });
+      }
       function messagingToken() {
         if (!("Notification" in window) || !("serviceWorker" in navigator)) {
           return Promise.reject(new Error("This browser can't show notifications"));
@@ -544,6 +579,10 @@
             import("https://www.gstatic.com/firebasejs/10.4.0/firebase-messaging.js"),
             navigator.serviceWorker.register("firebase-messaging-sw.js", { scope: "./firebase-cloud-messaging-push-scope" })
           ]);
+        }).then(function(r) {
+          // getToken needs an ACTIVE worker on this registration; a fresh install is
+          // still "installing" and FCM fails with "no active Service Worker".
+          return swActive(r[1]).then(function(reg) { return [r[0], reg]; });
         }).then(function(r) {
           var m = r[0];
           var opts = { serviceWorkerRegistration: r[1] };
