@@ -55,7 +55,13 @@
     listenWaitlist: null,
     deleteWaitlist: null,
     listenMembers: null,
-    listenProfiles: null
+    listenProfiles: null,
+    // New-post push (2026-11-28): enablePush(uid) asks permission, gets an FCM
+    // token, saves users/{uid} {fcmTokens:[token], notifyNewPosts:true};
+    // disablePush(uid) deletes the token and sets notifyNewPosts:false.
+    enablePush: null,
+    disablePush: null,
+    getPushPref: null
   };
 
   // Popup failures that mean "this browser can't do popups", not "the mom said no".
@@ -522,6 +528,56 @@
           snap.forEach(function(d) { items[d.id] = d.data(); });
           cb(items);
         }, function(e) { if (onError) onError(e); });
+      };
+
+      // ---- New-post push notifications. Lazy-loads firebase-messaging only when a
+      // mom taps the toggle (never on page load). The worker is registered with a
+      // RELATIVE url + scope so it works under /momsakhi-signin-test/ as well as /.
+      var pushToken = null;
+      function messagingToken() {
+        if (!("Notification" in window) || !("serviceWorker" in navigator)) {
+          return Promise.reject(new Error("This browser can't show notifications"));
+        }
+        return Notification.requestPermission().then(function(perm) {
+          if (perm !== "granted") throw new Error("Notifications are blocked for this site");
+          return Promise.all([
+            import("https://www.gstatic.com/firebasejs/10.4.0/firebase-messaging.js"),
+            navigator.serviceWorker.register("firebase-messaging-sw.js", { scope: "./firebase-cloud-messaging-push-scope" })
+          ]);
+        }).then(function(r) {
+          var m = r[0];
+          var opts = { serviceWorkerRegistration: r[1] };
+          if (window.FIREBASE_VAPID_KEY) opts.vapidKey = window.FIREBASE_VAPID_KEY;
+          Backend._messaging = Backend._messaging || m.getMessaging(app);
+          Backend._fcm = m;
+          return m.getToken(Backend._messaging, opts);
+        });
+      }
+      // field is "notifyNewPosts" or "notifyReplies". Turning one on saves the token;
+      // turning one off keeps the token only while the OTHER is still on.
+      Backend.enablePush = function(uid, field) {
+        return messagingToken().then(function(token) {
+          if (!token) throw new Error("No push token");
+          pushToken = token;
+          var data = { fcmTokens: modules[2].arrayUnion(token) };
+          data[field || "notifyNewPosts"] = true;
+          return setDoc(doc(db, "users", uid), data, { merge: true });
+        });
+      };
+      Backend.disablePush = function(uid, field, keepToken) {
+        var data = {};
+        data[field || "notifyNewPosts"] = false;
+        if (keepToken) return setDoc(doc(db, "users", uid), data, { merge: true });
+        var tok = pushToken;
+        var drop = (Backend._fcm && Backend._messaging) ? Backend._fcm.deleteToken(Backend._messaging).catch(function() {}) : Promise.resolve();
+        data.fcmTokens = tok ? modules[2].arrayRemove(tok) : [];
+        return drop.then(function() { pushToken = null; return setDoc(doc(db, "users", uid), data, { merge: true }); });
+      };
+      Backend.getPushPref = function(uid) {
+        return getDoc(doc(db, "users", uid)).then(function(s) {
+          var d = s.exists() ? s.data() : {};
+          return { notifyNewPosts: !!d.notifyNewPosts, notifyReplies: !!d.notifyReplies };
+        });
       };
 
     }).catch(function(e) {

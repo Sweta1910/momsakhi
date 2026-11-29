@@ -1535,6 +1535,8 @@
       '<div class="stats"><div><b>' + (2 + store.posts.length) + "</b><span>Questions</span></div><div><b>" + (7 + Object.keys(store.answers).reduce(function (n, k) { return n + store.answers[k].length; }, 0)) + "</b><span>Replies</span></div><div><b>" + (31 + Object.keys(store.reacted).length) + "</b><span>Hugs given</span></div></div></div>") +
       '<div class="settings-group"><h3>Privacy</h3><div class="card">' +
       '<div class="toggle-row"><div class="grow"><b>Post anonymously by default</b><span>Switch per post anytime</span></div>' + switchEl(p.anonByDefault, "toggle-anon-default", "Post anonymously by default", ' id="set-anon"') + "</div>" +
+      '<div class="toggle-row" id="push-row"><div class="grow"><b>New post notifications</b><span>A ping when a mom posts something new · quiet 10pm\u20137am</span></div>' + switchEl(!!store.notifyNewPosts, "toggle-push", "New post notifications", ' id="set-push"') + "</div>" +
+      '<div class="toggle-row" id="push-replies-row"><div class="grow"><b>Replies &amp; reactions</b><span>When another mom replies to your post or sends a Hug / Been there</span></div>' + switchEl(!!store.notifyReplies, "toggle-push", "Replies and reactions notifications", ' id="set-push-replies" data-field="notifyReplies"') + "</div>" +
       (real ? "" : '<div class="toggle-row"><div class="grow"><b>Show me to moms near me</b><span>Neighbourhood only · never exact location</span></div>' + switchEl(store.nearbyOn, "nearby-toggle", "Show me to moms near me", ' id="set-nearby"') + "</div>") + "</div></div>" +
       (real ? "" : '<div class="settings-group"><h3>Who can message me</h3><div class="card" role="radiogroup">' + policy + "</div></div>") +
       '<div class="settings-group"><h3>Safety</h3><div class="card">' +
@@ -2306,6 +2308,23 @@
         var arr = act === "toggle-stage" ? store.profile.stages : store.profile.langs, v = el.getAttribute("data-v");
         var i = arr.indexOf(v); if (i >= 0) arr.splice(i, 1); else arr.push(v);
         save(); el.setAttribute("aria-pressed", i < 0); break;
+      }
+      case "toggle-push": {
+        // Permission is asked HERE, after the tap -- never on page load.
+        var B2 = window.Backend, pu = B2 && B2.user;
+        if (!pu || !B2.enablePush) { toast("Sign in to get notifications"); break; }
+        var pf = el.getAttribute("data-field") || "notifyNewPosts";
+        var other = pf === "notifyReplies" ? "notifyNewPosts" : "notifyReplies";
+        var turnOn = !store[pf];
+        el.disabled = true;
+        (turnOn ? B2.enablePush(pu.uid, pf) : B2.disablePush(pu.uid, pf, !!store[other])).then(function () {
+          store[pf] = turnOn; save();
+          el.setAttribute("aria-checked", turnOn ? "true" : "false");
+          toast(turnOn ? "\ud83d\udd14 Notifications on" : "Notifications off");
+        }).catch(function (e) {
+          toast("Couldn\u2019t change notifications: " + ((e && e.message) || e));
+        }).then(function () { el.disabled = false; });
+        break;
       }
       case "toggle-anon-default":
         store.profile.anonByDefault = !store.profile.anonByDefault; askDraft.anon = null; save();
@@ -3181,6 +3200,13 @@
           }).catch(function (e) { handleSignInError(e, null); });
           window.Backend.onAuth(function(u) {
             window.Backend.user = u;
+            // Mirror the saved push choice so the Me toggle matches every device.
+            if (u && window.Backend.getPushPref) window.Backend.getPushPref(u.uid).then(function (pp) {
+              if (store.notifyNewPosts !== pp.notifyNewPosts || store.notifyReplies !== pp.notifyReplies) {
+                store.notifyNewPosts = pp.notifyNewPosts; store.notifyReplies = pp.notifyReplies; save();
+                if (parseHash().name === "me") rerender();
+              }
+            }).catch(function () {});
             if (u && pendingSignInHandler) {
               var handler = pendingSignInHandler;
               pendingSignInHandler = null;
