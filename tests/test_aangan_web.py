@@ -314,6 +314,25 @@ class TestData(unittest.TestCase):
         r = subprocess.run([node, "-e", harness], capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
+    def test_waiting_for_reply_strip(self):
+        js = _read("app.js")
+        self.assertIn("These moms are waiting for a reply", js)
+        self.assertIn("waitingStrip(all)", js)
+        node = shutil.which("node") or os.path.expanduser("~/.local/bin/node")
+        if not os.path.exists(node):
+            self.skipTest("node not available")
+        body = js.split("// waiting-strip:start")[1].split("\n", 1)[1].split("// waiting-strip:end")[0]
+        harness = body + (
+            ";var now=Date.now(),H=3600000,c=function(p){return p.n;};"
+            "var ps=[{id:'a',n:0,time:'2h'},{id:'b',n:0,time:'7h'},{id:'c',n:1,time:'9h'},"
+            "{id:'d',n:0,time:'1d'},{id:'e',n:0,createdAt:{seconds:(now-8*H)/1000}},{id:'f',n:0,time:'3d'}];"
+            "var got=waitingForReply(ps,now,c).map(function(p){return p.id;}).join(',');"
+            "if(got!=='b,e,d'){console.log('FAIL '+got);process.exit(1);}"
+            "if(waitingForReply([{id:'x',n:0,time:'1h'}],now,c).length){console.log('FAIL empty');process.exit(1);}"
+            "console.log('ok');")
+        r = subprocess.run([node, "-e", harness], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
     def test_onboarding_layout_only_on_onboarding_routes(self):
         # Post/chat pages (tab: null) must not get the centred welcome layout,
         # which squashed a post + replies into one row on laptops.

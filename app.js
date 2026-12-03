@@ -1101,6 +1101,31 @@
   var homeSeg = "all", homeType = "all";
   function postType(p) { return p.intent === "vent" || p.intent === "experience" ? p.intent : "question"; }
   V.tips = function () { homeSeg = "tips"; return V.home(); };
+  // waiting-strip:start -- posts nobody has answered: 0 replies, older than 6h,
+  // newest 3 first. Age from createdAt (Firestore/number) or the demo "2h"/"1d" label.
+  function postAgeMs(p, now) {
+    var t = p.createdAt;
+    if (t && typeof t.toDate === "function") return now - t.toDate().getTime();
+    if (t && typeof t.seconds === "number") return now - t.seconds * 1000;
+    if (typeof t === "number") return now - t;
+    var m = /^(\d+)\s*([mhd])$/.exec(String(p.time || "").trim());
+    return m ? +m[1] * { m: 60000, h: 3600000, d: 86400000 }[m[2]] : -1;
+  }
+  function waitingForReply(posts, now, countOf) {
+    var SIX_H = 6 * 3600000;
+    return posts.filter(function (p) { return countOf(p) === 0 && postAgeMs(p, now) > SIX_H; })
+      .sort(function (a, b) { return postAgeMs(a, now) - postAgeMs(b, now); }).slice(0, 3);
+  }
+  // waiting-strip:end
+  function waitingStrip(all) {
+    var real = window.Backend && window.Backend.isReal;
+    var list = waitingForReply(all, Date.now(), function (p) { return real ? (p.replyCount || 0) : answersFor(p).length; });
+    if (!list.length) return "";
+    return '<div class="section waiting-strip" id="waiting-strip" style="padding:0 18px;margin-top:14px"><div class="section-head"><h2>These moms are waiting for a reply</h2><span class="muted">' + list.length + '</span></div>' +
+      list.map(function (p) {
+        return '<a class="card" href="#q/' + p.id + '" style="display:block;text-decoration:none;color:inherit;padding:12px 14px;margin-bottom:8px"><b>' + esc(p.title) + '</b><span class="tiny" style="display:block;margin-top:2px">' + esc(p.time) + ' · no replies yet — be the first 💛</span></a>';
+      }).join("") + "</div>";
+  }
   V.home = function () {
     var circles = D.circles.map(function (c) {
       return '<a class="card circle-card" href="#circle/' + c.id + '" style="text-decoration:none;color:inherit"><span class="ce">' + c.emoji + "</span><b>" + esc(c.name) + "</b><span>" + circleCount(c) + "</span></a>";
@@ -1129,6 +1154,7 @@
       '<div class="section" style="padding:0;margin-top:14px"><div class="section-head" style="padding:0 18px"><h2>Your circles</h2><span class="muted">Swipe →</span></div>' +
       '<div class="circles-row">' + circles + "</div></div>" +
       '<div class="kind-banner"><span class="kb-i">💛</span><div><b>A kind space, always</b><span>Supportive reactions only — no downvotes, no shaming.</span></div></div>' +
+      (homeSeg === "all" && !isLoading ? waitingStrip(all) : "") +
       segs +
       '<div class="section-head" style="padding:0 18px;margin-top:10px;"><h2>' + (homeSeg === "saved" ? "Saved posts" : homeSeg === "tips" ? "Moms' tips" : "Fresh today") + '</h2><span class="muted">' + countStr + '</span></div>' +
       '<div class="feed">' + feedHtml + "</div></div>" };
