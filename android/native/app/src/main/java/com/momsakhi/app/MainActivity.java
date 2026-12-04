@@ -5,7 +5,6 @@ import android.annotation.SuppressLint;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.pm.PackageManager;
-import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -52,6 +51,7 @@ public class MainActivity extends ComponentActivity {
         ORIGINS.add("https://sweta1910.github.io");
     }
 
+    private static final int CREAM = 0xFFFFF7EE;
     private WebView web;
     private boolean painted;
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -72,9 +72,28 @@ public class MainActivity extends ComponentActivity {
     @SuppressLint("SetJavaScriptEnabled")
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
+        if (BuildConfig.START_URL.contains("signin-test")) WebView.setWebContentsDebuggingEnabled(true);
         web = new WebView(this);
-        web.setBackgroundColor(Color.parseColor("#FFF7EE"));
-        setContentView(web);
+        web.setBackgroundColor(CREAM);
+        // Edge-to-edge (forced on Android 15+): draw cream behind the bars, dark icons,
+        // and pad the page by the bar insets so nothing sits under the status bar.
+        androidx.core.view.WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
+        android.widget.FrameLayout root = new android.widget.FrameLayout(this);
+        root.setBackgroundColor(CREAM);
+        root.addView(web);
+        setContentView(root);
+        androidx.core.view.WindowInsetsControllerCompat bars =
+                androidx.core.view.WindowCompat.getInsetsController(getWindow(), root);
+        bars.setAppearanceLightStatusBars(true);
+        bars.setAppearanceLightNavigationBars(true);
+        androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(root, (v, insets) -> {
+            androidx.core.graphics.Insets b = insets.getInsets(
+                    androidx.core.view.WindowInsetsCompat.Type.systemBars()
+                    | androidx.core.view.WindowInsetsCompat.Type.displayCutout()
+                    | androidx.core.view.WindowInsetsCompat.Type.ime());
+            v.setPadding(b.left, b.top, b.right, b.bottom);
+            return androidx.core.view.WindowInsetsCompat.CONSUMED;
+        });
 
         // Keep the cream splash up until the page has something to show (or 4s at worst).
         View content = findViewById(android.R.id.content);
@@ -91,6 +110,7 @@ public class MainActivity extends ComponentActivity {
         WebSettings s = web.getSettings();
         s.setJavaScriptEnabled(true);
         s.setDomStorageEnabled(true);
+        s.setTextZoom(100);  // render at the site's own sizes, like Chrome/v5 (phone font scale is 1.3)
         s.setDatabaseEnabled(true);
         s.setMediaPlaybackRequiresUserGesture(false);
         s.setSupportMultipleWindows(true);
@@ -113,6 +133,9 @@ public class MainActivity extends ComponentActivity {
         }
 
         web.setWebViewClient(new WebViewClient() {
+            @Override public android.webkit.WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest r) {
+                return Fonts.serve(MainActivity.this, r.getUrl());
+            }
             @Override public void onPageCommitVisible(WebView v, String url) { showPage(); }
             @Override public void onPageFinished(WebView v, String url) { showPage(); }
             @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
@@ -133,6 +156,10 @@ public class MainActivity extends ComponentActivity {
                 });
                 ((WebView.WebViewTransport) result.obj).setWebView(tmp);
                 result.sendToTarget();
+                return true;
+            }
+            @Override public boolean onConsoleMessage(android.webkit.ConsoleMessage m) {
+                android.util.Log.i("MomSakhiWeb", m.messageLevel() + " " + m.message() + " @" + m.sourceId() + ":" + m.lineNumber());
                 return true;
             }
             @Override public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> cb, FileChooserParams p) {

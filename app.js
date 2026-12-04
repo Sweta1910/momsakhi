@@ -2188,7 +2188,22 @@
   var pendingSignInHandler = null;
 
   function signInWithGoogle(account, btn) {
-    if (realConfigured() && !isRealMode()) { toast("One moment\u2026 MomSakhi is still loading"); return; }
+    if (realConfigured() && !isRealMode()) {
+      // Firebase still loading: wait for it and carry on, instead of dropping the tap
+      // (the app's native sign-in needs no user activation; in a browser the popup may
+      // then be blocked, which handleSignInError explains).
+      toast("One moment\u2026 MomSakhi is still loading");
+      var rdy = window.Backend && window.Backend.ready;
+      if (rdy && !signInWithGoogle._waiting) {
+        signInWithGoogle._waiting = true;
+        rdy.then(function () {
+          signInWithGoogle._waiting = false;
+          if (isRealMode()) signInWithGoogle(account, btn);
+          else handleSignInError(new Error("Couldn\u2019t reach MomSakhi. Check your internet and try again."), btn);
+        });
+      }
+      return;
+    }
     if (window.Backend && window.Backend.isReal) {
       // 2026-10-27: Do NOT set btn.disabled = true here! Setting disabled destroys
       // the transient user activation in Chrome and Safari, immediately triggering
