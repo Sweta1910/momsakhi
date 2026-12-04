@@ -784,6 +784,7 @@
   var signInBlocked = false;
   function inAppBrowser(ua) {
     ua = ua || "";
+    if (/MomSakhiApp\//.test(ua)) return null; // our own Android app: native sign-in
     if (!IAB_RE.test(ua)) return null;
     var name = /Instagram/.test(ua) ? "Instagram"
       : /Messenger|MESSENGER/.test(ua) ? "Messenger"

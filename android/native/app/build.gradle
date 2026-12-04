@@ -1,0 +1,59 @@
+plugins { id 'com.android.application' }
+
+// The site the WebView opens. Release builds open momsakhi.com; the test build
+// (-PmsOrigin=https://sweta1910.github.io/momsakhi-signin-test/) opens the test site.
+def msOrigin = (project.findProperty('msOrigin') ?: 'https://momsakhi.com/')
+
+android {
+    namespace 'com.momsakhi.app'
+    compileSdk 36
+    defaultConfig {
+        applicationId 'com.momsakhi.app'
+        minSdk 24
+        targetSdk 36
+        versionCode 6
+        versionName '1.0.3'
+        buildConfigField 'String', 'START_URL', "\"${msOrigin}\""
+        // Firebase project aangan-6a58c: web OAuth client (Credential Manager's
+        // serverClientId) and the Android app registered for FCM.
+        buildConfigField 'String', 'WEB_CLIENT_ID', '"566884559911-8oacp5hng087rfv893hrm4ltvntml6vf.apps.googleusercontent.com"'
+        buildConfigField 'String', 'FB_APP_ID', '"1:566884559911:android:d66c7016e5d1a239eeb202"'
+        buildConfigField 'String', 'FB_API_KEY', '"AIzaSyCaHgNUsXTJpjfJjmj7kpR402gapwvsD-c"'
+        buildConfigField 'String', 'FB_PROJECT_ID', '"aangan-6a58c"'
+        buildConfigField 'String', 'FB_SENDER_ID', '"566884559911"'
+    }
+    buildFeatures { buildConfig true }
+    signingConfigs {
+        release {
+            def ks = System.getenv('MS_KEYSTORE')
+            if (ks) {
+                storeFile file(ks)
+                storePassword System.getenv('MS_KEYSTORE_PASS')
+                keyAlias 'momsakhi'
+                keyPassword System.getenv('MS_KEYSTORE_PASS')
+            }
+        }
+    }
+    buildTypes {
+        release {
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            signingConfig signingConfigs.release
+        }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    implementation 'androidx.activity:activity:1.9.3'
+    implementation 'androidx.core:core:1.13.1'
+    implementation 'androidx.webkit:webkit:1.12.1'
+    implementation 'androidx.credentials:credentials:1.3.0'
+    implementation 'androidx.credentials:credentials-play-services-auth:1.3.0'
+    implementation 'com.google.android.libraries.identity.googleid:googleid:1.1.1'
+    implementation 'com.google.firebase:firebase-messaging:24.1.0'
+}

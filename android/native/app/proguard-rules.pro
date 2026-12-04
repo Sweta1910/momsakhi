@@ -1,0 +1,4 @@
+-keepclassmembers class com.momsakhi.app.Bridge { @android.webkit.JavascriptInterface <methods>; }
+-keep class com.google.android.libraries.identity.googleid.** { *; }
+-if class androidx.credentials.CredentialManager
+-keep class androidx.credentials.playservices.** { *; }

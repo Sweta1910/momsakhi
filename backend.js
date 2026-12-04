@@ -130,6 +130,28 @@
   Backend._authorRecord = authorRecord;
 
   if (window.FIREBASE_CONFIG && window.FIREBASE_CONFIG.apiKey && window.FIREBASE_CONFIG.apiKey.indexOf("PASTE") === -1) {
+
+    // ---- MomSakhi Android app bridge (v6). The app injects window.MomSakhiApp (a
+    // WebMessageListener limited to our origins); requests are {t, id}, replies
+    // {t, id, ok, ...}. In a normal browser MomSakhiApp is undefined: nothing changes.
+    var nativeWaiting = {}, nativeSeq = 0;
+    Backend.inApp = !!(window.MomSakhiApp && window.MomSakhiApp.postMessage);
+    if (Backend.inApp) {
+      window.MomSakhiApp.onmessage = function(ev) {
+        var r; try { r = JSON.parse(ev.data); } catch (_) { return; }
+        var w = nativeWaiting[r.id]; if (!w) return;
+        delete nativeWaiting[r.id];
+        if (r.ok) w.res(r); else w.rej(new Error(r.error || "The app could not do that"));
+      };
+    }
+    function nativeCall(t) {
+      return new Promise(function(res, rej) {
+        var id = ++nativeSeq;
+        nativeWaiting[id] = { res: res, rej: rej };
+        window.MomSakhiApp.postMessage(JSON.stringify({ t: t, id: id }));
+      });
+    }
+
     Backend.ready = Promise.all([
       import("https://www.gstatic.com/firebasejs/10.4.0/firebase-app.js"),
       import("https://www.gstatic.com/firebasejs/10.4.0/firebase-auth.js"),
@@ -171,6 +193,14 @@
       // silent loops. Instead, let errors bubble up to app.js to show the
       // in-app browser card or instruct the user to retry/allow popups.
       Backend.signInWithGoogle = function() {
+        // Inside the MomSakhi Android app (v6, a WebView): Google blocks its sign-in
+        // page in WebViews, so the app signs in natively (Credential Manager) and
+        // hands over the Google ID token.
+        if (Backend.inApp) {
+          return nativeCall("signin").then(function(r) {
+            return modules[1].signInWithCredential(auth, GoogleAuthProvider.credential(r.idToken));
+          });
+        }
         var provider = new GoogleAuthProvider();
         provider.setCustomParameters({ prompt: "select_account" });
         return signInWithPopup(auth, provider);
@@ -182,6 +212,7 @@
       };
 
       Backend.signOut = function() {
+        if (Backend.inApp) nativeCall("signout").catch(function() {});
         return fbSignOut(auth);
       };
 
@@ -570,6 +601,7 @@
         });
       }
       function messagingToken() {
+        if (Backend.inApp) return nativeCall("push").then(function(r) { return r.token; });
         if (!("Notification" in window) || !("serviceWorker" in navigator)) {
           return Promise.reject(new Error("This browser can't show notifications"));
         }
@@ -608,7 +640,7 @@
         data[field || "notifyNewPosts"] = false;
         if (keepToken) return setDoc(doc(db, "users", uid), data, { merge: true });
         var tok = pushToken;
-        var drop = (Backend._fcm && Backend._messaging) ? Backend._fcm.deleteToken(Backend._messaging).catch(function() {}) : Promise.resolve();
+        var drop = (!Backend.inApp && Backend._fcm && Backend._messaging) ? Backend._fcm.deleteToken(Backend._messaging).catch(function() {}) : Promise.resolve();
         data.fcmTokens = tok ? modules[2].arrayRemove(tok) : [];
         return drop.then(function() { pushToken = null; return setDoc(doc(db, "users", uid), data, { merge: true }); });
       };
