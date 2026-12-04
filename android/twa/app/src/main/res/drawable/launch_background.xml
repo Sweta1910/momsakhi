@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Pre-Android-12 launch window: cream with the MomSakhi logo, drawn by the
+     system before any app code runs, so there is never a blank frame. -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:drawable="@color/backgroundColor"/>
+    <item><bitmap android:gravity="center" android:src="@drawable/splash"/></item>
+</layer-list>
