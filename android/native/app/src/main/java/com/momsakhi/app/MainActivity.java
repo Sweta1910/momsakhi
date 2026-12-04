@@ -186,6 +186,12 @@ public class MainActivity extends ComponentActivity {
         }
     }
 
+    @SuppressWarnings("deprecation")
+    @Override protected void onActivityResult(int req, int res, Intent data) {
+        super.onActivityResult(req, res, data);
+        if (req == Auth.LEGACY_RC) Auth.onLegacyResult(data);
+    }
+
     @Override protected void onSaveInstanceState(Bundle out) {
         super.onSaveInstanceState(out);
         web.saveState(out);

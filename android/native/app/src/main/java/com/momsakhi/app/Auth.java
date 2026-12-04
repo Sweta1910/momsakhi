@@ -14,6 +14,7 @@ import androidx.credentials.exceptions.ClearCredentialException;
 import androidx.credentials.exceptions.GetCredentialCancellationException;
 import androidx.credentials.exceptions.GetCredentialException;
 
+import com.google.android.libraries.identity.googleid.GetGoogleIdOption;
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption;
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential;
 
@@ -21,8 +22,25 @@ import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential;
 final class Auth {
     interface Done { void on(String idToken, String error); }
 
+    /** The account sheet (GetGoogleIdOption, works on older Play services); if that
+     *  finds nothing, the "Sign in with Google" flow, which can also add an account. */
     static void signIn(Activity a, Done done) {
-        GetSignInWithGoogleOption opt = new GetSignInWithGoogleOption.Builder(BuildConfig.WEB_CLIENT_ID).build();
+        GetGoogleIdOption id = new GetGoogleIdOption.Builder()
+                .setServerClientId(BuildConfig.WEB_CLIENT_ID)
+                .setFilterByAuthorizedAccounts(false)
+                .setAutoSelectEnabled(false)
+                .build();
+        run(a, id, (tok, err) -> {
+            if (tok != null || (err != null && err.startsWith("cancelled"))) { done.on(tok, err); return; }
+            run(a, new GetSignInWithGoogleOption.Builder(BuildConfig.WEB_CLIENT_ID).build(), (t2, e2) -> {
+                if (t2 != null || (e2 != null && e2.startsWith("cancelled"))) { done.on(t2, e2); return; }
+                legacy = done;  // older Play services: the classic Google Sign-In screen
+                a.startActivityForResult(legacyClient(a).getSignInIntent(), LEGACY_RC);
+            });
+        });
+    }
+
+    private static void run(Activity a, androidx.credentials.CredentialOption opt, Done done) {
         GetCredentialRequest req = new GetCredentialRequest.Builder().addCredentialOption(opt).build();
         CredentialManager.create(a).getCredentialAsync(a, req, new CancellationSignal(),
                 ContextCompat.getMainExecutor(a),
@@ -46,7 +64,30 @@ final class Auth {
                 });
     }
 
+    static final int LEGACY_RC = 4207;
+    private static Done legacy;
+
+    private static com.google.android.gms.auth.api.signin.GoogleSignInClient legacyClient(Activity a) {
+        return com.google.android.gms.auth.api.signin.GoogleSignIn.getClient(a,
+                new com.google.android.gms.auth.api.signin.GoogleSignInOptions.Builder(
+                        com.google.android.gms.auth.api.signin.GoogleSignInOptions.DEFAULT_SIGN_IN)
+                        .requestIdToken(BuildConfig.WEB_CLIENT_ID).requestEmail().build());
+    }
+
+    /** MainActivity.onActivityResult hands the classic sign-in result here. */
+    static void onLegacyResult(android.content.Intent data) {
+        Done d = legacy; legacy = null;
+        if (d == null) return;
+        try {
+            d.on(com.google.android.gms.auth.api.signin.GoogleSignIn.getSignedInAccountFromIntent(data)
+                    .getResult(com.google.android.gms.common.api.ApiException.class).getIdToken(), null);
+        } catch (com.google.android.gms.common.api.ApiException e) {
+            d.on(null, (e.getStatusCode() == 12501 ? "cancelled" : "google-signin-" + e.getStatusCode()) + ": " + e.getMessage());
+        }
+    }
+
     static void signOut(Activity a) {
+        legacyClient(a).signOut();
         CredentialManager.create(a).clearCredentialStateAsync(new ClearCredentialStateRequest(),
                 new CancellationSignal(), ContextCompat.getMainExecutor(a),
                 new CredentialManagerCallback<Void, ClearCredentialException>() {
