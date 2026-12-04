@@ -1288,7 +1288,7 @@ class TestInstallablePWA(unittest.TestCase):
     def test_sw_picks_up_new_deploys(self):
         self.assertIn("self.skipWaiting()", self.sw)
         self.assertIn("self.clients.claim()", self.sw)
-        self.assertIn("if (isHtml) { event.respondWith(networkFirst(req)); return; }", self.sw)
+        self.assertIn("if (isHtml) { event.respondWith(staleWhileRevalidate(req)); return; }", self.sw)
         self.assertIn("caches.delete(k)", self.sw)
 
     def test_sw_js_syntax(self):

@@ -300,9 +300,23 @@
     return "now";
   }
 
+  // speed-fix: the last feed, kept on this device so a cold start paints it
+  // before Firebase has even loaded (replaced by the first live snapshot).
+  var FEED_KEY = "momsakhi.feed.v1";
+  function cachedFeed() { try { return JSON.parse(localStorage.getItem(FEED_KEY) || "null"); } catch (e) { return null; } }
+  function keepFeed(posts) {
+    try {
+      localStorage.setItem(FEED_KEY, JSON.stringify(posts.slice(0, 30).map(function (p) {
+        var c = {}; for (var k in p) c[k] = p[k];
+        var t = p.createdAt; c.createdAt = t && typeof t.toDate === "function" ? t.toDate().getTime() : t;
+        return c;
+      })));
+    } catch (e) { /* quota: ignore */ }
+  }
   function allPosts() {
-    if (window.Backend && window.Backend.isReal) {
-       return (window.Backend.posts || []).filter(function (p) {
+    if (window.Backend && (window.Backend.isReal || realConfigured())) {
+       var src = window.Backend.posts || (!window.Backend.isReal && store.memberUid ? cachedFeed() : null);
+       return (src || []).filter(function (p) {
          p.time = formatTime(p.createdAt);
          return store.hidden.indexOf(p.id) < 0 && !(p.author && store.blocked.indexOf(p.author) >= 0);
        });
@@ -3270,6 +3284,7 @@
       var sig = contentSig(posts), same = sig === live.postsSig;
       live.postsSig = sig;
       B.posts = posts;
+      keepFeed(posts);
       // On #q only re-render when the post first shows up (direct link / just
       // posted); otherwise a feed update would wipe focus while she types a reply.
       // A reactions-only change (same sig) never re-renders: patchReactions().
@@ -3293,6 +3308,8 @@
       render(); 
     });
     showcase();
+    // speed-fix: paint now from local state; Backend.ready re-renders when live.
+    render();
     // Installable app: register the shell-only worker (relative URL + scope so it
     // works under /momsakhi/ on Pages and at / on localhost) and keep Chrome's
     // install prompt for the Home hint instead of its default mini-infobar.

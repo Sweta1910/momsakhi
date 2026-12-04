@@ -7,8 +7,8 @@
  *   gstatic SDK bundles, Google Fonts all go straight to the network. The live
  *   Firestore feed (long-lived streaming channels) must stay live and
  *   uncached, and sign-in must never be served from a cache.
- * - HTML (navigations) is network-first: a new deploy is picked up on the very
- *   next open; the cached copy is only an offline fallback.
+ * - HTML (navigations) is stale-while-revalidate (speed-fix): instant from
+ *   cache, refreshed in the background; a new deploy shows one open later.
  * - ?v= assets are cache-first: their URL changes on every cache bump, so a
  *   cached copy can never be stale.
  *
@@ -17,7 +17,7 @@
  * the new worker; skipWaiting + clients.claim make it take over immediately
  * and old shell caches are deleted on activate.
  */
-var VERSION = "f1c2a91";
+var VERSION = "5bd0f01";
 var CACHE = "momsakhi-shell-" + VERSION;
 var SHELL = [
   "./",
@@ -70,6 +70,16 @@ function networkFirst(request) {
   });
 }
 
+// speed-fix: HTML is served from cache at once and refreshed in the
+// background, so a cold start never waits on the network for the shell; a
+// new deploy shows on the following open (the ?v= bump also swaps the worker).
+function staleWhileRevalidate(request) {
+  var fresh = networkFirst(request);
+  return caches.match(request, { ignoreSearch: true }).then(function (hit) {
+    return hit || fresh;
+  });
+}
+
 function cacheFirst(request) {
   return caches.match(request).then(function (hit) {
     return hit || fetch(request).then(function (res) {
@@ -90,7 +100,7 @@ self.addEventListener("fetch", function (event) {
   if (NEVER.test(url.pathname + url.search)) return;
   if (SEO_FILES.test(url.pathname)) return;
   var isHtml = req.mode === "navigate" || (req.headers.get("accept") || "").indexOf("text/html") >= 0;
-  if (isHtml) { event.respondWith(networkFirst(req)); return; }
+  if (isHtml) { event.respondWith(staleWhileRevalidate(req)); return; }
   if (url.search.indexOf("v=") >= 0) { event.respondWith(cacheFirst(req)); return; }
   event.respondWith(networkFirst(req));
 });
