@@ -875,6 +875,8 @@
       return "The Google sign-in window closed before it finished. Tap Continue with Google again and allow the pop-up.";
     if (code === "auth/network-request-failed" || (typeof navigator !== "undefined" && navigator.onLine === false))
       return "We couldn't reach Google. Check your internet connection, then tap Continue with Google again.";
+    if (typeof navigator !== "undefined" && /MomSakhiApp\//.test(navigator.userAgent || ""))
+      return "Sign-in didn't work (" + errCode(e) + "). Tap Continue with Google again. If it keeps failing, open your phone's Settings > Google, check your account, and try once more.";
     return "Sign-in didn't work (" + errCode(e) + "). Try opening this link in Chrome or Safari.";
   }
   // Last failure, shown as a card on welcome / the sign-in step until she taps

@@ -31,13 +31,23 @@ final class Auth {
                 .setAutoSelectEnabled(false)
                 .build();
         run(a, id, (tok, err) -> {
-            if (tok != null || (err != null && err.startsWith("cancelled"))) { done.on(tok, err); return; }
+            if (tok != null || userCancelled(err)) { done.on(tok, err); return; }
             run(a, new GetSignInWithGoogleOption.Builder(BuildConfig.WEB_CLIENT_ID).build(), (t2, e2) -> {
-                if (t2 != null || (e2 != null && e2.startsWith("cancelled"))) { done.on(t2, e2); return; }
+                if (t2 != null || userCancelled(e2)) { done.on(t2, e2); return; }
                 legacy = done;  // older Play services: the classic Google Sign-In screen
                 a.startActivityForResult(legacyClient(a).getSignInIntent(), LEGACY_RC);
             });
         });
+    }
+
+    /** Only a real "back"/dismiss by the user stops the chain. Play services also reports
+     *  failures as a CancellationException ("[16] Account reauth failed", Ritu 12-07); those
+     *  fall through to the next route, ending at the classic screen, which can re-auth. */
+    static boolean userCancelled(String err) {
+        if (err == null || !err.startsWith("cancelled")) return false;
+        String m = err.toLowerCase(java.util.Locale.ROOT);
+        return !m.contains("[16]") && !m.contains("reauth") && !m.contains("[10]")
+                && !m.contains("developer") && !m.contains("[8]");
     }
 
     private static void run(Activity a, androidx.credentials.CredentialOption opt, Done done) {

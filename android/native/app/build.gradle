@@ -11,8 +11,8 @@ android {
         applicationId 'com.momsakhi.app'
         minSdk 24
         targetSdk 36
-        versionCode 6
-        versionName '1.0.3'
+        versionCode 7
+        versionName '1.0.4'
         buildConfigField 'String', 'START_URL', "\"${msOrigin}\""
         // Firebase project aangan-6a58c: web OAuth client (Credential Manager's
         // serverClientId) and the Android app registered for FCM.
