@@ -3166,6 +3166,22 @@
       live.timer = setTimeout(reviveListeners, wait);
     };
   }
+  // i_7d4d39: back in the foreground after 3 s+ hidden (Android backgrounds the
+  // WebView and its channel can die without an error): open fresh listeners so
+  // posts written meanwhile arrive at once. Healthy short blips just revive.
+  var hiddenAt = 0;
+  function resumeFeed(e) {
+    if (document.hidden) { hiddenAt = hiddenAt || Date.now(); return; }
+    var away = hiddenAt ? Date.now() - hiddenAt : 0;
+    hiddenAt = 0;
+    var B = window.Backend;
+    if (B && B.isReal && B.user && (away >= 3000 || (e && e.persisted))) {
+      syncPosts(true);
+      if (parseHash().name === "q") syncReplies();
+      return;
+    }
+    reviveListeners();
+  }
   function reviveListeners() {
     var B = window.Backend;
     if (!B || !B.isReal || !B.user) return;
@@ -3288,13 +3304,14 @@
       var n2 = parseHash().name; if (n2 === "mod" || n2 === "me") rerender();
     }).catch(function (e) { console.warn("MomSakhi: moderator check failed (treated as not a moderator)", e); });
   }
-  function syncPosts() {
+  // keep: re-subscribe without blanking the feed already on screen (resumeFeed).
+  function syncPosts(keep) {
     var B = window.Backend;
     if (B._unsubPosts) { B._unsubPosts(); B._unsubPosts = null; }
     live.postsDead = false;
     live.postsSig = null;
     if (!B.user || !hasAccess()) { B.posts = []; return; }
-    B.posts = null;
+    if (!keep || !B.posts) B.posts = null;
     B._unsubPosts = B.listenPosts("all", function(posts) {
       live.retry = 0;
       var r = parseHash();
@@ -3318,7 +3335,9 @@
     app.addEventListener("input", onInput);
     document.addEventListener("keydown", onKey);
     window.addEventListener("online", reviveListeners);
-    document.addEventListener("visibilitychange", function () { if (!document.hidden) reviveListeners(); });
+    document.addEventListener("visibilitychange", resumeFeed);
+    window.addEventListener("pageshow", resumeFeed);
+    window.addEventListener("focus", resumeFeed);
     $("#sheet-backdrop").addEventListener("click", closeSheet);
     window.addEventListener("hashchange", function () { 
       closeSheet(); 

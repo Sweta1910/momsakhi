@@ -16,6 +16,7 @@ export function signInWithRedirect() { return Promise.reject(new Error("no redir
 export function signOut() { S.user = null; return Promise.resolve(); }
 export class GoogleAuthProvider { setCustomParameters() {} }
 export function getFirestore() { return {}; }
+export function initializeFirestore() { return {}; }
 const join = (parts) => parts.join("/").split("/").filter(Boolean).join("/");
 export function doc(db, ...p) { return { kind: "doc", path: join(p), id: join(p).split("/").pop() }; }
 export function collection(db, ...p) { return { kind: "col", path: join(p) }; }

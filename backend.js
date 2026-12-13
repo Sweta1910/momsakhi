@@ -159,7 +159,10 @@
     ]).then(function(modules) {
       var app = modules[0].initializeApp(window.FIREBASE_CONFIG);
       var auth = modules[1].getAuth(app);
-      var db = modules[2].getFirestore(app);
+      // i_7d4d39: the default streaming channel went silent after the first snapshot
+      // in ~half of sessions (no error), freezing the feed until a full restart.
+      // Long-polling delivered every new post in ~0.35 s in the same live test.
+      var db = modules[2].initializeFirestore(app, { experimentalForceLongPolling: true });
 
       // Local test hook: point at the Firebase Local Emulator Suite (fake Google
       // accounts, same firestore.rules) ONLY on localhost/127.0.0.1 AND with ?emu=1.

@@ -433,7 +433,8 @@ class TestRealModeHardening(unittest.TestCase):
         self.assertNotIn('failToast("load posts", null));', self.app)
         self.assertIn("Math.min(60000, 2000 * Math.pow(2, live.retry++))", self.app)
         self.assertIn('window.addEventListener("online", reviveListeners);', self.app)
-        self.assertIn("if (!document.hidden) reviveListeners();", self.app)
+        self.assertIn("reviveListeners();", self.app)  # resumeFeed falls back to it
+        self.assertIn('document.addEventListener("visibilitychange", resumeFeed);', self.app)
         self.assertNotIn("setInterval(", self.app)  # no polling
         # one listener per view: the old one is always torn down before re-attaching
         self.assertIn("if (B._unsubPosts) { B._unsubPosts(); B._unsubPosts = null; }", self.app)
