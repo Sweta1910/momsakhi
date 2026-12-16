@@ -2594,8 +2594,15 @@
         break;
       }
       case "reply-anon": replyDraft.anon = !replyDraft.anon; rerender(); break;
-      case "reply-demo": replyDraft.text = D.kindness.demo; replyDraft.nudge = kindnessScan(replyDraft.text); rerender();
+      case "reply-demo": {
+        var rt = $("#reply-text"); if (rt) replyDraft.text = rt.value;
+        if (!replyDraft.text.trim()) { replyDraft.nudge = null; toast("Type your reply first, then tap Try kindness check"); break; }
+        var rhits = kindnessScan(replyDraft.text);
+        replyDraft.nudge = rhits.length ? rhits : null;
+        rerender();
+        if (!rhits.length) toast("Looks kind to me \ud83d\udc9b");
         setTimeout(function () { var s = $("#screen"); s.scrollTop = s.scrollHeight; }, 30); break;
+      }
       case "reply-send": {
         var txt = replyDraft.text.trim();
         if (!txt) { $("#reply-text").focus(); break; }
