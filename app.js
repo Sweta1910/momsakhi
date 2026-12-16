@@ -2228,7 +2228,13 @@
       window.addEventListener("visibilitychange", checkFocus);
       
       var isResolved = false;
-      var safetyTimeout = setTimeout(function() {
+      // i_63eb2b: in the Android app the native account picker (plus its fallbacks,
+      // add-account and 2-step screens) can take far longer than 15 s; the timer used
+      // to fire mid-picker ("Sign-in timed out"). In-app it now starts only after the
+      // picker returns a token, covering just the Firebase step.
+      var safetyTimeout = null;
+      var armTimeout = function() { if (!isResolved && safetyTimeout === null) safetyTimeout = setTimeout(onTimeout, 15000); };
+      var onTimeout = function() {
         if (isResolved) return;
         isResolved = true;
         pendingSignInHandler = null;
@@ -2237,7 +2243,8 @@
         } else {
           handleSignInError(new Error("Sign-in timed out. Please try again."), btn);
         }
-      }, 15000);
+      };
+      if (!window.Backend.inApp) armTimeout();
 
       pendingSignInHandler = function(u) {
         if (isResolved) return;
@@ -2248,7 +2255,7 @@
         afterGoogleSignIn(u);
       };
 
-      window.Backend.signInWithGoogle().then(function(result) {
+      window.Backend.signInWithGoogle(armTimeout).then(function(result) {
          if (isResolved) return;
          isResolved = true;
          clearTimeout(safetyTimeout);
