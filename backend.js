@@ -635,7 +635,13 @@
           pushToken = token;
           var data = { fcmTokens: modules[2].arrayUnion(token) };
           data[field || "notifyNewPosts"] = true;
-          return setDoc(doc(db, "users", uid), data, { merge: true });
+          // Replies & reactions default ON the first time push is enabled (the sender
+          // also treats a missing flag as on); an explicit off is never overwritten.
+          return getDoc(doc(db, "users", uid)).catch(function() { return null; }).then(function(s) {
+            var prev = s && s.exists() ? s.data() : {};
+            if (prev.notifyReplies === undefined) data.notifyReplies = true;
+            return setDoc(doc(db, "users", uid), data, { merge: true });
+          });
         });
       };
       Backend.disablePush = function(uid, field, keepToken) {
@@ -650,7 +656,7 @@
       Backend.getPushPref = function(uid) {
         return getDoc(doc(db, "users", uid)).then(function(s) {
           var d = s.exists() ? s.data() : {};
-          return { notifyNewPosts: !!d.notifyNewPosts, notifyReplies: !!d.notifyReplies };
+          return { notifyNewPosts: !!d.notifyNewPosts, notifyReplies: d.notifyReplies !== false && !!(d.fcmTokens && d.fcmTokens.length) };
         });
       };
 

@@ -69,7 +69,12 @@ def plan(data, sent, now):
 
     def want(uid, flag):
         u = users.get(uid) or {}
-        return bool(u.get(flag)) and bool(u.get("fcmTokens"))
+        # notifyReplies is opt-out: moms who turned on push (a token) but never
+        # touched the separate "Replies & reactions" switch have no such field and
+        # used to be skipped, so replies never reached them. Only an explicit
+        # false means off. notifyNewPosts stays strict opt-in.
+        on = u.get(flag) is not False if flag == "notifyReplies" else bool(u.get(flag))
+        return on and bool(u.get("fcmTokens"))
 
     # New posts, collapsed per recipient.
     new = [pid for pid in sorted(data.get("new_posts", []))]
