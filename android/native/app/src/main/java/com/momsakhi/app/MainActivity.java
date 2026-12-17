@@ -279,7 +279,12 @@ public class MainActivity extends ComponentActivity {
                     break;
             }
         } catch (Exception e) {
-            // a malformed message from the page: ignore it
+            // i_63eb2b: never leave the page waiting on a reply that will not come.
+            try {
+                JSONObject in = new JSONObject(m.getData());
+                send(reply, new JSONObject().put("t", in.optString("t")).put("id", in.opt("id")),
+                        "", null, "app-error: " + e);
+            } catch (Exception ignored) { /* not JSON at all: nobody is waiting */ }
         }
     }
 

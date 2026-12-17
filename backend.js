@@ -195,12 +195,16 @@
       // dead on modern mobile browsers due to 3rd-party cookie blocking, causing
       // silent loops. Instead, let errors bubble up to app.js to show the
       // in-app browser card or instruct the user to retry/allow popups.
-      Backend.signInWithGoogle = function() {
+      // onPickerDone (optional) fires once the native account picker has handed back a
+      // token, i.e. when the user is done choosing (i_63eb2b): the caller's timeout
+      // must not run while she is still in Google's sheets.
+      Backend.signInWithGoogle = function(onPickerDone) {
         // Inside the MomSakhi Android app (v6, a WebView): Google blocks its sign-in
         // page in WebViews, so the app signs in natively (Credential Manager) and
         // hands over the Google ID token.
         if (Backend.inApp) {
           return nativeCall("signin").then(function(r) {
+            if (onPickerDone) onPickerDone();
             return modules[1].signInWithCredential(auth, GoogleAuthProvider.credential(r.idToken));
           });
         }
