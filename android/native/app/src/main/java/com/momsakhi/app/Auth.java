@@ -35,7 +35,12 @@ final class Auth {
             run(a, new GetSignInWithGoogleOption.Builder(BuildConfig.WEB_CLIENT_ID).build(), (t2, e2) -> {
                 if (t2 != null || userCancelled(e2)) { done.on(t2, e2); return; }
                 legacy = done;  // older Play services: the classic Google Sign-In screen
-                a.startActivityForResult(legacyClient(a).getSignInIntent(), LEGACY_RC);
+                try {
+                    a.startActivityForResult(legacyClient(a).getSignInIntent(), LEGACY_RC);
+                } catch (RuntimeException e) {  // i_63eb2b: answer the page, never hang it
+                    legacy = null;
+                    done.on(null, "google-signin-start: " + e);
+                }
             });
         });
     }
