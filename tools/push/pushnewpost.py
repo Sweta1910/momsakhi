@@ -14,7 +14,8 @@ one "N new posts" message per mom).
 Credential: env FIREBASE_SA_JSON (the service-account JSON itself; a GitHub
 Actions secret), else the file at env FIREBASE_SA_PATH (default
 firebase-sa.json in the cwd).
-Runs every 5 min from .github/workflows/push-sender.yml.
+Runs from .github/workflows/push-sender.yml with --watch: polls every 20 s, so a
+new post is pushed within ~20 s; the */5 schedule stays as the backup.
 
 Usage:
   pushnewpost.py --dry                 read live Firestore, print plan, send nothing
@@ -223,8 +224,9 @@ def fetch_live(tok, cur):
         data["marks"].append({"reactor": reactor, "post": d.get("post"), "reply": d.get("reply"), "r": d.get("r"), "at": d["at"]})
         if d.get("post"): want_post(d["post"])
         hi["marks"] = max(hi["marks"], d["at"])
-    for path, d in _since_users(tok):
-        data["users"][path.split("/")[1]] = d
+    if data["new_posts"] or data["replies"] or data["marks"]:  # users list is the costly read
+        for path, d in _since_users(tok):
+            data["users"][path.split("/")[1]] = d
     return data, hi
 
 
@@ -260,7 +262,22 @@ def main(argv=None):
     ap.add_argument("--dry", action="store_true", help="print what would be sent; send and save nothing")
     ap.add_argument("--fixture", help="JSON fixture instead of live Firestore (implies --dry)")
     ap.add_argument("--now", help="ISO time to pretend it is")
+    ap.add_argument("--watch", type=int, default=0, help="keep polling for this many seconds (near-instant pushes)")
+    ap.add_argument("--every", type=int, default=20, help="poll interval for --watch")
     a = ap.parse_args(argv)
+    if a.watch and not (a.fixture or a.now):
+        end = time.time() + a.watch
+        while True:
+            try:
+                once(a)
+            except Exception as e:  # one bad poll must not end the watch
+                print("poll failed:", repr(e))
+            if time.time() + a.every > end: return 0
+            time.sleep(a.every)
+    return once(a)
+
+
+def once(a):
     now = dt.datetime.fromisoformat(a.now) if a.now else dt.datetime.now(dt.timezone.utc)
     if now.tzinfo is None: now = now.replace(tzinfo=PT)
     start = now.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000000Z")
@@ -288,11 +305,11 @@ def main(argv=None):
             continue
         for t in toks:
             res = send(tok, t, m)
-            print(f"SENT -> {m['uid']}: {m['title']} [{res}]")
+            print(dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"), f"SENT -> {m['uid']}: {m['title']} [{res}]")
             if res == "dead": drop_token(tok, m["uid"], t)
         sent.update(m["keys"])
-    if not msgs: print("nothing to send")
-    if a.dry: return 0
+    if not msgs: print(dt.datetime.now(dt.timezone.utc).strftime("%H:%M:%SZ"), "nothing to send")
+    if a.dry or (not msgs and hi == cur and state.get("cursors")): return 0
     if not quiet(now): state["cursors"] = hi
     else: state.setdefault("cursors", cur)
     order = list(state.get("sent", []))  # oldest first; keep insertion order to bound by age
