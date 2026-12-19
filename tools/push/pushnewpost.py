@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
-"""MomSakhi push sender: new posts, and replies/reactions to a mom's own post.
+"""MomSakhi push sender: new posts, and replies to a mom's own post (no reaction pushes).
 
 Polls Firestore (project aangan-6a58c) with a service account, and sends FCM
 HTTP v1 web pushes to opted-in moms:
   * new post      -> every user with notifyNewPosts=true, except the author
   * reply         -> the post's author, if notifyReplies=true and replier != author
-  * hug/been      -> the post's author, if notifyReplies=true and reactor != author
 At most one notification per (event, recipient): sent keys live in the
 Firestore doc _push/state (only the service account can read it; rules deny all). Quiet hours 22:00-07:00 America/Los_Angeles: nothing is sent and the
 cursor does not move, so held events go out after 7am (new posts collapse to
@@ -39,7 +38,6 @@ SENT_KEEP = 500
 PROJECT = "aangan-6a58c"
 SITE = "https://momsakhi.com/"
 PT = ZoneInfo("America/Los_Angeles")
-NOTIFY_REACTIONS = {"hug": "🤗 Hug", "been": "🙋🏽‍♀️ Been there"}
 FS = f"https://firestore.googleapis.com/v1/projects/{PROJECT}/databases/(default)/documents"
 
 
@@ -109,14 +107,7 @@ def plan(data, sent, now):
     for r in data.get("replies", []):
         pid = r["post"]
         to_author("reply", pid, r.get("uid"), f"reply:{pid}:{r['id']}",
-                  "A mom replied to your post", snippet(r.get("body")))
-    for m in data.get("marks", []):
-        if m.get("reply") or m.get("r") not in NOTIFY_REACTIONS:
-            continue
-        pid = m["post"]
-        to_author("reaction", pid, m.get("reactor"), f"react:{pid}:{m['r']}:{m.get('reactor')}",
-                  f"{NOTIFY_REACTIONS[m['r']]} on your post",
-                  snippet(posts.get(pid, {}).get("title") or posts.get(pid, {}).get("body")))
+                  "New reply on your post", snippet(r.get("body")))
     return out, skipped
 
 
@@ -221,12 +212,7 @@ def fetch_live(tok, cur):
         uid = d.get("uid") or (_get(tok, f"postAuthors/{pid}/replies/{rid}") or {}).get("uid")
         data["replies"].append({"post": pid, "id": rid, "uid": uid, "body": d.get("body"), "createdAt": d["createdAt"]})
         want_post(pid); hi["replies"] = max(hi["replies"], d["createdAt"])
-    for path, d in _since(tok, "marks", "at", cur["marks"]):
-        reactor = path.split("/")[1]
-        data["marks"].append({"reactor": reactor, "post": d.get("post"), "reply": d.get("reply"), "r": d.get("r"), "at": d["at"]})
-        if d.get("post"): want_post(d["post"])
-        hi["marks"] = max(hi["marks"], d["at"])
-    if data["new_posts"] or data["replies"] or data["marks"]:  # users list is the costly read
+    if data["new_posts"] or data["replies"]:  # users list is the costly read
         for path, d in _since_users(tok):
             data["users"][path.split("/")[1]] = d
     return data, hi

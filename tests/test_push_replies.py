@@ -14,10 +14,23 @@ def run(author_user, anon=True):
 
 def test_reply_to_anon_author_without_flag():
     m = run({"fcmTokens": ["tokA"], "notifyNewPosts": True})
-    assert [x["uid"] for x in m] == ["A"] and m[0]["title"] == "A mom replied to your post"
+    assert [x["uid"] for x in m] == ["A"] and "New reply" in m[0]["title"]
 
 def test_explicit_off_still_off():
     assert run({"fcmTokens": ["tokA"], "notifyReplies": False}) == []
 
 def test_no_token_no_send():
     assert run({"notifyReplies": True}) == []
+
+def test_reaction_sends_nothing():
+    data = {"posts": {"p1": {"title": "t", "uid": "A"}}, "postAuthors": {},
+            "users": {"A": {"fcmTokens": ["tokA"], "notifyReplies": True}, "B": {"fcmTokens": ["tokB"]}},
+            "replies": [], "marks": [{"reactor": "B", "post": "p1", "r": r, "at": "x"} for r in ("hug", "been", "helpful")],
+            "new_posts": []}
+    assert p.plan(data, set(), NOW)[0] == []
+
+def test_new_post_still_pushes():
+    data = {"posts": {"p1": {"title": "t", "uid": "A"}}, "postAuthors": {},
+            "users": {"A": {"fcmTokens": ["tokA"]}, "B": {"fcmTokens": ["tokB"], "notifyNewPosts": True}},
+            "replies": [], "marks": [], "new_posts": ["p1"]}
+    assert [x["uid"] for x in p.plan(data, set(), NOW)[0]] == ["B"]

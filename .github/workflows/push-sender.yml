@@ -1,5 +1,5 @@
 name: push-sender
-# FCM web push for new posts / replies / reactions. Separate from Pages deploy:
+# FCM web push for new posts and replies (no reaction pushes). Separate from Pages deploy:
 # needs no pages/contents write permission and touches no site files.
 on:
   schedule:
