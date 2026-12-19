@@ -26,3 +26,16 @@ def test_idle_poll_skips_users_and_save(monkeypatch):
     monkeypatch.setattr(p, "save_state", lambda tok, st: saved.append(st))
     p.main(["--now", "2026-12-18T12:00:00-08:00"])
     assert saved == [] and got == []
+
+def test_new_anon_post_author_not_alerted(monkeypatch):
+    """Live bug 12-19: a new anon post skipped the postAuthors lookup, so its author got her own alert."""
+    docs = {"postAuthors/p1": {"uid": "A"}}
+    monkeypatch.setattr(p, "_get", lambda tok, path: docs.get(path))
+    monkeypatch.setattr(p, "_since", lambda tok, group, *a, **k:
+                        [("posts/p1", {"title": "t", "anon": True, "createdAt": "2026-12-19T15:00:26Z"})] if group == "posts" else [])
+    users = {"A": {"fcmTokens": ["a"], "notifyNewPosts": True}, "B": {"fcmTokens": ["b"], "notifyNewPosts": True}}
+    monkeypatch.setattr(p, "_since_users", lambda tok: [(f"users/{u}", d) for u, d in users.items()])
+    z = "2026-12-19T00:00:00Z"
+    data, _ = p.fetch_live("t", {"posts": z, "replies": z, "marks": z})
+    msgs, _ = p.plan(data, set(), p.dt.datetime(2026, 12, 19, 12, tzinfo=p.PT))
+    assert [m["uid"] for m in msgs] == ["B"]

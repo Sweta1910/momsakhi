@@ -200,16 +200,18 @@ def fetch_live(tok, cur):
     data = {"posts": {}, "postAuthors": {}, "replies": [], "marks": [], "users": {}, "new_posts": []}
     hi = dict(cur)
 
+    def anon_author(pid):  # anon post: private author record
+        pa = _get(tok, f"postAuthors/{pid}")
+        if pa: data["postAuthors"][pid] = pa.get("uid")
+
     def want_post(pid):
         if pid not in data["posts"]:
             data["posts"][pid] = _get(tok, f"posts/{pid}") or {}
-            if not data["posts"][pid].get("uid"):
-                pa = _get(tok, f"postAuthors/{pid}")  # anon post: private author record
-                if pa: data["postAuthors"][pid] = pa.get("uid")
+            if not data["posts"][pid].get("uid"): anon_author(pid)
 
     for path, d in _since(tok, "posts", "createdAt", cur["posts"], all_desc=False):
         pid = path.split("/")[1]; data["posts"][pid] = d; data["new_posts"].append(pid)
-        if not d.get("uid"): want_post(pid)
+        if not d.get("uid"): anon_author(pid)  # want_post would skip it: already in posts
         hi["posts"] = max(hi["posts"], d["createdAt"])
     for path, d in _since(tok, "replies", "createdAt", cur["replies"]):
         parts = path.split("/")
