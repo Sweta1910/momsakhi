@@ -1607,7 +1607,7 @@
       '<div class="settings-group"><h3>Privacy</h3><div class="card">' +
       '<div class="toggle-row"><div class="grow"><b>Post anonymously by default</b><span>Switch per post anytime</span></div>' + switchEl(p.anonByDefault, "toggle-anon-default", "Post anonymously by default", ' id="set-anon"') + "</div>" +
       '<div class="toggle-row" id="push-row"><div class="grow"><b>New post notifications</b><span>A ping when a mom posts something new · quiet 10pm\u20137am</span></div>' + switchEl(!!store.notifyNewPosts, "toggle-push", "New post notifications", ' id="set-push"') + "</div>" +
-      '<div class="toggle-row" id="push-replies-row"><div class="grow"><b>Replies &amp; reactions</b><span>When another mom replies to your post or sends a Hug / Been there</span></div>' + switchEl(!!store.notifyReplies, "toggle-push", "Replies and reactions notifications", ' id="set-push-replies" data-field="notifyReplies"') + "</div>" +
+      '<div class="toggle-row" id="push-replies-row"><div class="grow"><b>Replies</b><span>When another mom replies to your post</span></div>' + switchEl(!!store.notifyReplies, "toggle-push", "Reply notifications", ' id="set-push-replies" data-field="notifyReplies"') + "</div>" +
       (real ? "" : '<div class="toggle-row"><div class="grow"><b>Show me to moms near me</b><span>Neighbourhood only · never exact location</span></div>' + switchEl(store.nearbyOn, "nearby-toggle", "Show me to moms near me", ' id="set-nearby"') + "</div>") + "</div></div>" +
       (real ? "" : '<div class="settings-group"><h3>Who can message me</h3><div class="card" role="radiogroup">' + policy + "</div></div>") +
       '<div class="settings-group"><h3>Safety</h3><div class="card">' +

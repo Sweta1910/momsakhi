@@ -639,7 +639,7 @@
           pushToken = token;
           var data = { fcmTokens: modules[2].arrayUnion(token) };
           data[field || "notifyNewPosts"] = true;
-          // Replies & reactions default ON the first time push is enabled (the sender
+          // Replies default ON the first time push is enabled (the sender
           // also treats a missing flag as on); an explicit off is never overwritten.
           return getDoc(doc(db, "users", uid)).catch(function() { return null; }).then(function(s) {
             var prev = s && s.exists() ? s.data() : {};
