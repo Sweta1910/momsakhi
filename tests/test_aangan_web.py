@@ -1455,7 +1455,9 @@ class TestInAppBrowserWarning(unittest.TestCase):
     Open in Chrome on Android). Real browsers and Custom Tabs / SFSafariViewController
     (how WhatsApp usually opens links: no app token in the UA) must NOT be warned;
     since 2026-10-14 webviews that name WhatsApp/Telegram/X/Pinterest are.
-    A webview-type sign-in error shows the same card."""
+    A webview-type sign-in error shows the same card.
+    Since 2026-11-24 (9bb514c) a browser that NAMES an app gets the card up front;
+    a generic "; wv)" webview only after a blocked sign-in."""
 
     def _run(self, body):
         node = _node()
@@ -1515,7 +1517,7 @@ Object.keys(expect).forEach(function (k) {
 ok(A.inAppBrowser('') === null && A.inAppBrowser(undefined) === null, 'empty UA');
 """)
 
-    def test_webview_auth_errors_and_links(self):
+    def test_webview_auth_errors_and_links_with_chrome_fallback(self):
         self._run(r"""
 const A = boot('');
 ok(A.isWebviewAuthError({ code: 'auth/disallowed-useragent' }), 'disallowed-useragent');
@@ -1524,34 +1526,42 @@ ok(A.isWebviewAuthError({ code: 'auth/operation-not-supported-in-this-environmen
 ok(A.isWebviewAuthError({ code: 'auth/internal-error', message: 'Error 403: disallowed_useragent' }), 'message match');
 ok(!A.isWebviewAuthError({ code: 'auth/popup-closed-by-user' }) && !A.isWebviewAuthError(null), 'normal errors');
 ok(A.appLink(LOC) === 'https://momsakhi.com/', A.appLink(LOC));
-ok(A.chromeIntentUrl(LOC) === 'intent://momsakhi.com/#Intent;scheme=https;package=com.android.chrome;end', A.chromeIntentUrl(LOC));
+ok(A.chromeIntentUrl(LOC) === 'intent://momsakhi.com/#Intent;scheme=https;package=com.android.chrome;S.browser_fallback_url=https%3A%2F%2Fmomsakhi.com%2F;end', A.chromeIntentUrl(LOC));
 const local = { host: 'localhost:8765', protocol: 'http:', pathname: '/', search: '' };
 ok(A.appLink(local) === 'http://localhost:8765/', A.appLink(local));
-ok(A.chromeIntentUrl(local) === 'intent://localhost:8765/#Intent;scheme=http;package=com.android.chrome;end', 'built from location');
+ok(A.chromeIntentUrl(local) === 'intent://localhost:8765/#Intent;scheme=http;package=com.android.chrome;S.browser_fallback_url=http%3A%2F%2Flocalhost%3A8765%2F;end', 'built from location');
 """)
 
-    def test_welcome_card_per_browser(self):
+    def test_welcome_card_up_front_in_named_apps_only(self):
         self._run(r"""
-// On initial page load: no in-app card shown proactively, direct Google sign-in presented.
-['instagramIOS', 'fbAndroid', 'androidChrome', 'iosSafari', 'whatsappLike', 'desktopChrome'].forEach(function (k) {
+// Browsers that name an app: the card is there on open, and so is the Google button.
+['instagramIOS', 'fbAndroid', 'fbIOS', 'linkedin', 'snapchat', 'tiktok'].forEach(function (k) {
   const wel = boot(UA[k]).V.welcome().html;
-  ok(!wel.includes('id="iab-card"'), k + ' shows no card on open');
+  ok(wel.split('id="iab-card"').length === 2, k + ' shows one card on open');
   ok(wel.includes('id="google-signin"'), k + ' has direct Google sign-in button');
 });
+// Real browsers, a generic webview and our own Android app: no card on open.
+const momsakhiApp = UA.androidWebView + ' MomSakhiApp/6';
+[UA.androidChrome, UA.iosSafari, UA.iosChrome, UA.whatsappLike, UA.desktopChrome, UA.androidWebView, momsakhiApp].forEach(function (ua) {
+  const wel = boot(ua).V.welcome().html;
+  ok(!wel.includes('id="iab-card"'), 'no card on open: ' + ua);
+  ok(wel.includes('id="google-signin"'), 'direct Google sign-in button: ' + ua);
+});
 
-// Card appears only when sign-in is actually blocked (showSignInBlocked)
-const ig = boot(UA.instagramIOS);
-try { ig.showSignInBlocked(); } catch (e) {}
-let h = ig.V.welcome().html;
-ok(h.includes('id="iab-card"') && h.includes('To sign in, open MomSakhi in Chrome or Safari'), 'IG blocked card: ' + h);
+let h = boot(UA.instagramIOS).V.welcome().html;
+ok(h.includes('To sign in, open MomSakhi in Chrome or Safari'), 'IG card: ' + h);
 ok(h.includes("inside Instagram's built-in browser") && h.includes('Open in Safari') && h.includes('id="iab-copy"'), 'IG iOS copy');
 ok(h.includes('value="https://momsakhi.com/"'), 'link field');
 ok(!h.includes('id="iab-chrome"'), 'no Chrome intent on iOS');
 
-const fb = boot(UA.fbAndroid);
-try { fb.showSignInBlocked(); } catch (e) {}
-h = fb.V.welcome().html;
-ok(h.includes('id="iab-chrome"') && h.includes('href="intent://momsakhi.com/#Intent;scheme=https;package=com.android.chrome;end"'), 'FB Android intent: ' + h);
+h = boot(UA.fbAndroid).V.welcome().html;
+ok(h.includes('id="iab-chrome"') && h.includes('href="intent://momsakhi.com/#Intent;scheme=https;package=com.android.chrome;S.browser_fallback_url=https%3A%2F%2Fmomsakhi.com%2F;end"'), 'FB Android intent: ' + h);
+
+// Generic webview: same card once sign-in is actually blocked.
+const wv = boot(UA.androidWebView);
+try { wv.showSignInBlocked(); } catch (e) {}
+h = wv.V.welcome().html;
+ok(h.includes('id="iab-card"') && h.includes('id="iab-chrome"'), 'generic webview after block: ' + h);
 
 // Sign-in failed with a webview error in an unrecognised browser -> same card.
 const A = boot(UA.whatsappLike);
@@ -1577,7 +1587,7 @@ ok(h.includes('id="iab-card"') && h.includes("inside this app's built-in browser
         for sel in (".iab-card", ".iab-actions", ".iab-link", ".signin-error"):
             self.assertIn(sel, _read("styles.css"))
 
-    def test_app_token_webviews_warned_custom_tabs_not(self):
+    def test_app_token_webviews_warned_on_open_custom_tabs_not(self):
         # WhatsApp/Telegram/X/Pinterest webviews name the app in the UA; Custom
         # Tabs / SFSafariViewController do not (whatsappLike/whatsappIOS above).
         self._run(r"""
@@ -1592,12 +1602,12 @@ Object.keys(more).forEach(function (name) {
   const r = A.inAppBrowser(more[name]);
   ok(r && r.name === name, name + ' -> ' + JSON.stringify(r));
 });
-// Before sign-in block, no card shown
-ok(!boot(more.WhatsApp).V.welcome().html.includes('id="iab-card"'), 'no card before block');
-// After sign-in block, card shown
-const wa = boot(more.WhatsApp);
-try { wa.showSignInBlocked(); } catch (e) {}
-const h = wa.V.welcome().html;
+// Card is there on open, before any sign-in attempt, and names the app.
+Object.keys(more).forEach(function (name) {
+  const wel = boot(more[name]).V.welcome().html;
+  ok(wel.includes('id="iab-card"') && wel.includes('inside ' + name + "'s built-in browser"), name + ' card on open: ' + wel);
+});
+const h = boot(more.WhatsApp).V.welcome().html;
 ok(h.includes('id="iab-card"') && h.includes("inside WhatsApp's built-in browser") && h.includes('id="iab-chrome"'), 'WhatsApp card: ' + h);
 ok(A.inAppBrowser('Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/129 Mobile Safari/537.36 GSA/15.40') === null, 'Google app not warned');
 """)
@@ -2444,7 +2454,7 @@ console.log('OK');
             self.assertIn(old, ids[6:])
         self.assertEqual(len(ids), len(set(ids)))
 
-    def test_rendering(self):
+    def test_rendering_share_on_every_post(self):
         node = _node()
         if not node:
             self.skipTest("node not installed")
@@ -2471,7 +2481,11 @@ ok(['question', 'vent', 'experience', 'question'].join() === posts.map(A.postTyp
 const h = A.V.home().html;
 ok(h.includes('Question</span>') && h.includes('Just venting') && h.includes('Experience</span>'), 'type tags: ' + h);
 ok(h.includes('data-act="home-type"') && h.includes('data-v="tips"'), 'filter + tips segment');
-ok((h.match(/data-act="share-post"/g) || []).length === 1 && h.includes('data-act="share-post" data-id="x1"'), 'share only on Experience');
+// Every post has one share button (e6184c6); only an Experience is called a tip.
+ok((h.match(/data-act="share-post"/g) || []).length === posts.length, 'one share button per post');
+posts.forEach(function (p) {
+  ok(h.includes('data-act="share-post" data-id="' + p.id + '" aria-label="' + (p.id === 'x1' ? 'Share this tip' : 'Share this post') + '"'), 'share button on ' + p.id);
+});
 const t = A.V.tips().html;
 ok(t.includes('post-x1') && !t.includes('post-q1') && !t.includes('post-v1') && !t.includes('post-u1'), 'tips = Experience only');
 // Circles row: kid circles first.
