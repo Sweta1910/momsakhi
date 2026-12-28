@@ -873,6 +873,8 @@
     var code = (e && e.code) || "";
     if (SIGNIN_POPUP_CODES.indexOf(code) >= 0)
       return "The Google sign-in window closed before it finished. Tap Continue with Google again and allow the pop-up.";
+    if (/^cancelled\b/.test(errCode(e))) // Android app: she pressed Back on Google's screen
+      return "Google sign-in was cancelled. Tap Continue with Google when you're ready.";
     if (code === "auth/network-request-failed" || (typeof navigator !== "undefined" && navigator.onLine === false))
       return "We couldn't reach Google. Check your internet connection, then tap Continue with Google again.";
     if (typeof navigator !== "undefined" && /MomSakhiApp\//.test(navigator.userAgent || ""))

@@ -1654,6 +1654,17 @@ ok(m({ code: 'auth/unauthorized-domain' }) === "Sign-in didn't work (unauthorize
 ok(m(null).includes('Try opening this link in Chrome or Safari'), 'unknown error');
 """)
 
+    def test_native_sign_in_cancelled_is_plain_and_real_failures_keep_code(self):
+        # 2026-12-28: Back on Google's screen in the Android app showed "(cancelled: 12501)".
+        self._run(r"""
+const m = boot(UA.androidChrome + ' MomSakhiApp/1.0').signInFailMessage;
+const plain = "Google sign-in was cancelled. Tap Continue with Google when you're ready.";
+[new Error('cancelled: 12501'), { code: 'cancelled: 12501' }, new Error('cancelled: activity is cancelled by the user.')].forEach(function (e) {
+  ok(m(e) === plain, m(e));
+});
+ok(m(new Error('google-signin-10: 10')).includes('(google-signin-10: 10)'), m(new Error('google-signin-10: 10')));
+""")
+
     def test_handlers_guarded_and_phone_leftovers_cleared(self):
         app = _read("app.js")
         for act in ("start-phone-onboard", "skip-onboarding", "verify-phone"):
