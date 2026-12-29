@@ -336,8 +336,114 @@ service cloud.firestore {
     // moderators can read them or delete them (dismiss / clean up after a removal).
     match /reports/{reportId} {
       allow create: if isMember() &&
-                    request.resource.data.reporterUid == request.auth.uid;
+                    request.resource.data.reporterUid == request.auth.uid &&
+                    (isChatReport(reportId) ? chatReportOk(reportId) : true);
+      // She may re-send a report of the same chat; it then names the newer messages.
+      allow update: if isMember() && reportId.matches('^chat_.*') &&
+                    resource.data.reporterUid == request.auth.uid && chatReportOk(reportId);
       allow read, delete: if isModerator();
+    }
+
+    // ---- Hellos and private chat (2026-12-28).
+    // /hellos/{from}_{to}       one "hi", readable by those two moms only. Never edited
+    //                           or deleted from the app, so there is one hi per pair.
+    // /chats/{a}_{b}            (uids in order) the inbox line: always a copy of the
+    //                           newest message, written together with it.
+    // /chats/{a}_{b}/messages   the messages. Never edited or deleted from the app.
+    // /chatPrivate/{uid}/moms   her own block / ignore / read marks. Only she reads them,
+    //                           so nobody is told she was ignored or blocked.
+    // Uids here are the ones other moms already see in Nearby and on named posts.
+    // Anonymous posts carry no uid and /postAuthors is closed to other moms, so none of
+    // this can be joined to an anonymous post.
+    function helloPath(a, b) { return /databases/$(database)/documents/hellos/$(a + '_' + b); }
+    function blockedBy(owner, other) {
+      let p = /databases/$(database)/documents/chatPrivate/$(owner)/moms/$(other);
+      return exists(p) && get(p).data.get('blocked', false) == true;
+    }
+    function noBlock(a, b) { return !blockedBy(a, b) && !blockedBy(b, a); }
+    function nearbyOf(uid) { return get(/databases/$(database)/documents/nearby/$(uid)).data; }
+    // A first hi: both are in Nearby, same city, and it carries her Nearby nickname.
+    function firstHiOk(h) {
+      return nearbyOf(h.from).cityKey == nearbyOf(h.to).cityKey && nearbyOf(h.from).nickname == h.name;
+    }
+    match /hellos/{helloId} {
+      allow read: if isMember() && (resource.data.from == request.auth.uid || resource.data.to == request.auth.uid);
+      allow create: if isMember() &&
+                    request.resource.data.keys().hasOnly(['from', 'to', 'name', 'createdAt']) &&
+                    request.resource.data.from == request.auth.uid &&
+                    request.resource.data.to is string && request.resource.data.to != request.auth.uid &&
+                    helloId.matches('^[A-Za-z0-9]+_[A-Za-z0-9]+$') &&
+                    helloId == request.resource.data.from + '_' + request.resource.data.to &&
+                    shortText(request.resource.data.name, 1, 20) &&
+                    request.resource.data.createdAt == request.time &&
+                    noBlock(request.auth.uid, request.resource.data.to) &&
+                    (exists(helloPath(request.resource.data.to, request.auth.uid)) || firstHiOk(request.resource.data));
+    }
+
+    match /chatPrivate/{uid}/moms/{other} {
+      allow read: if isMember() && request.auth.uid == uid;
+      allow create, update: if isMember() && request.auth.uid == uid && other != uid &&
+                            request.resource.data.keys().hasOnly(['name', 'blocked', 'ignored', 'readAt']) &&
+                            shortText(request.resource.data.get('name', ''), 0, 20) &&
+                            request.resource.data.get('blocked', false) is bool &&
+                            request.resource.data.get('ignored', false) is bool &&
+                            request.resource.data.get('readAt', request.time) is timestamp;
+    }
+
+    function inChat(chatId) { return isMember() && request.auth.uid in chatId.split('_'); }
+    match /chats/{chatId} {
+      function newMessage(m) { return /databases/$(database)/documents/chats/$(chatId)/messages/$(m); }
+      allow read: if isMember() && request.auth.uid in resource.data.moms;
+      // Only together with a brand-new message of hers, whose own rule (below) checks
+      // the two hellos and the blocks.
+      allow create, update: if inChat(chatId) &&
+                    request.resource.data.keys().hasOnly(['moms', 'lastId', 'lastFrom', 'lastText', 'lastAt']) &&
+                    request.resource.data.moms == chatId.split('_') &&
+                    request.resource.data.lastId is string &&
+                    !exists(newMessage(request.resource.data.lastId)) &&
+                    getAfter(newMessage(request.resource.data.lastId)).data.from == request.auth.uid &&
+                    getAfter(newMessage(request.resource.data.lastId)).data.text == request.resource.data.lastText &&
+                    request.resource.data.lastFrom == request.auth.uid &&
+                    request.resource.data.lastAt == request.time;
+
+      match /messages/{messageId} {
+        // Moderators get only the exact messages named in an open report by one of the
+        // two moms; dismissing (deleting) the report closes them again.
+        function reportedBy(n) {
+          let p = /databases/$(database)/documents/reports/$('chat_' + chatId + '_' + chatId.split('_')[n]);
+          return exists(p) && messageId in get(p).data.messages;
+        }
+        function bothSaidHi() {
+          let p = chatId.split('_');
+          return p.size() == 2 && p[0] < p[1] && exists(helloPath(p[0], p[1])) && exists(helloPath(p[1], p[0])) && noBlock(p[0], p[1]);
+        }
+        allow read: if inChat(chatId);
+        allow get: if isModerator() && (reportedBy(0) || reportedBy(1));
+        allow create: if inChat(chatId) && messageId.matches('^[A-Za-z0-9]{20}$') &&
+                      request.resource.data.keys().hasOnly(['from', 'text', 'createdAt']) &&
+                      request.resource.data.from == request.auth.uid &&
+                      shortText(request.resource.data.text, 1, 1000) && request.resource.data.text.trim().size() > 0 &&
+                      request.resource.data.createdAt == request.time &&
+                      getAfter(/databases/$(database)/documents/chats/$(chatId)).data.lastId == messageId &&
+                      bothSaidHi();
+      }
+    }
+
+    // A chat report lives at /reports/chat_{chatId}_{reporter} and names at most 20
+    // messages. No text is copied: moderators read the originals, so a report can't
+    // misquote the other mom. aboutName is the name the other mom said hi with.
+    function isChatReport(reportId) {
+      return reportId.matches('^chat_.*') || string(request.resource.data.get('postId', '')).matches('^chat:.*');
+    }
+    function chatReportOk(reportId) {
+      let d = request.resource.data;
+      let me = request.auth.uid;
+      let chatId = me < d.about ? me + '_' + d.about : d.about + '_' + me;
+      return d.keys().hasOnly(['postId', 'reason', 'reporterUid', 'about', 'aboutName', 'messages', 'createdAt']) &&
+             d.reporterUid == me && d.postId == 'chat:' + chatId && reportId == 'chat_' + chatId + '_' + me &&
+             shortText(d.reason, 1, 60) && d.createdAt == request.time &&
+             d.messages is list && d.messages.size() <= 20 &&
+             exists(helloPath(me, d.about)) && get(helloPath(d.about, me)).data.name == d.aboutName;
     }
 
     // ---- Meetups (2026-12-28). Signed-in moms read. A meetup and an RSVP carry the

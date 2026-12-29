@@ -327,11 +327,11 @@
        var src = window.Backend.posts || (!window.Backend.isReal && store.memberUid ? cachedFeed() : null);
        return (src || []).filter(function (p) {
          p.time = formatTime(p.createdAt);
-         return store.hidden.indexOf(p.id) < 0 && !(p.author && store.blocked.indexOf(p.author) >= 0);
+         return store.hidden.indexOf(p.id) < 0 && !isBlocked(p.author, p.uid);
        });
     }
     return store.posts.concat(D.posts).filter(function (p) {
-      return store.hidden.indexOf(p.id) < 0 && !(p.author && store.blocked.indexOf(p.author) >= 0);
+      return store.hidden.indexOf(p.id) < 0 && !isBlocked(p.author, p.uid);
     });
   }
   function post(id) {
@@ -346,10 +346,10 @@
     if (window.Backend && window.Backend.isReal) {
       var list = window.Backend._currentReplies || [];
       list.forEach(function(a) { a.time = formatTime(a.createdAt); });
-      return list.filter(function (a) { return !(a.author && store.blocked.indexOf(a.author) >= 0); });
+      return list.filter(function (a) { return !isBlocked(a.author, a.uid); });
     }
     var list = (p.answers || []).concat(store.answers[p.id] || []);
-    return list.filter(function (a) { return !(a.author && store.blocked.indexOf(a.author) >= 0); });
+    return list.filter(function (a) { return !isBlocked(a.author, a.uid); });
   }
   function momStatus(m) { return store.req[m.id] || m.status; }
   // data.js member counts ("389 moms") are fictional: demo mode only. Real mode
@@ -1080,7 +1080,11 @@
     return '<header class="topbar"><div class="logo">' + logoMark() + '<div><div class="logo-word">' + esc(BRAND.name) + "</div>" + sub + "</div></div>" +
       '<span style="flex:1"></span>' +
       '<a href="#safety" class="icon-btn" aria-label="Need help now?" style="color:var(--plum)">' + icon("shield") + '</a>' +
-      '<a class="icon-btn" href="#chats" aria-label="Messages" id="open-chats">' + icon("chat") + '<span class="dot"></span></a></header>';
+      chatsLink() + "</header>";
+  }
+  // The dot means something new; demo mode always shows it.
+  function chatsLink() {
+    return '<a class="icon-btn" href="#chats" aria-label="Messages" id="open-chats">' + icon("chat") + '<span class="dot"' + (liveOrLoading() && !chatNews() ? " hidden" : "") + "></span></a>";
   }
 
   // ------------------------------------------------ Add to Home Screen hint
@@ -1348,6 +1352,7 @@
     if (B._unsubNear) { B._unsubNear(); B._unsubNear = null; }
     stopNearbyList();
     if (!keep) near = freshNear();
+    syncChats(keep);
     near.error = false;
     if (!B.user || !B.listenMyNearby || !hasAccess()) return;
     B._unsubNear = B.listenMyNearby(B.user.uid, setNearMine, nearbyFailed);
@@ -1366,7 +1371,7 @@
     var mine = near.mine;
     var retry = emptyState("🌿", "Couldn't load Nearby", "Check your connection and try again.") +
       '<button class="btn btn-ghost btn-sm" data-act="nearby-retry" id="nearby-retry" style="justify-self:center">Try again</button>';
-    var head = '<div class="view"><header class="topbar"><h1>Moms nearby</h1></header>' + cityStrip(mine ? mine.city : "");
+    var head = '<div class="view"><header class="topbar"><h1>Moms nearby</h1>' + chatsLink() + "</header>" + cityStrip(mine ? mine.city : "");
     function toggle(title, sub) {
       return '<div class="card toggle-row"><div class="grow"><b>' + title + "</b><span>" + sub + "</span></div>" +
         switchEl(!!mine, "nearby-live", "Show me in Nearby", ' id="nearby-toggle"' + (near.busy ? " disabled" : "")) + "</div>";
@@ -1381,22 +1386,23 @@
         '<div class="row"><span class="oi">' + icon("user") + "</span><div><b>What they see</b>Your nickname and city only: \"" + esc(cleanNick(store.profile.nickname) || "Mom") + " · " + esc(store.city) + '"</div></div>' +
         '<div class="row"><span class="oi">' + icon("pin") + "</span><div><b>Never your exact location</b>We don't ask your phone where you are.</div></div>" +
         '<div class="row"><span class="oi">' + icon("shield") + "</span><div><b>Anonymous posts stay anonymous</b>Nearby never shows or links to your posts.</div></div>" +
-        '<div class="row"><span class="oi">' + icon("eyeoff") + "</span><div><b>Off anytime</b>Turning it off deletes your entry.</div></div></div>" +
+        '<div class="row"><span class="oi">' + icon("eyeoff") + "</span><div><b>Off anytime</b>Turning it off deletes your entry.</div></div>" +
+        '<div class="row"><span class="oi">' + icon("hand") + "</span><div><b>Mutual hellos</b>Moms you see can say hi. Private chat opens only when you both do.</div></div></div>" +
         toggle("Show me in Nearby", "Off by default") + "</div></div>" };
     }
     var uid = window.Backend.user && window.Backend.user.uid;
     var moms = near.moms && near.moms.key === mine.cityKey ? near.moms.list.filter(function (m) {
-      return m.id !== uid && store.blocked.indexOf(m.id) < 0 && store.blocked.indexOf(m.nickname) < 0;
+      return m.id !== uid && !isBlocked(m.nickname, m.id);
     }).sort(function (a, b) { return String(a.nickname).localeCompare(String(b.nickname)); }) : null;
     var body = near.error ? retry : !moms ? '<p class="tiny" style="text-align:center">Loading…</p>'
       : moms.map(function (m) {
         return '<article class="card mom"><div class="mom-top">' + avatar(m.nickname, "teal", "lg") + '<div class="grow"><b>' + esc(m.nickname) +
-          '</b><span class="loc">' + icon("pin") + "<span>" + esc(m.city) + "</span></span></div></div></article>";
+          '</b><span class="loc">' + icon("pin") + "<span>" + esc(m.city) + "</span></span></div></div>" + hiActions(m.id) + "</article>";
       }).join("") || emptyState("🌿", "No other moms in " + esc(mine.city) + " yet",
         "When another mom here turns this on, you'll see her. Moms match when they write the city the same way, so check how yours is written.");
     return { tab: "nearby", html: head + '<div class="mom-list" id="nearby-list">' +
       toggle("You're shown in Nearby", 'As "' + esc(mine.nickname) + " · " + esc(mine.city) + '". Turn off to delete your entry.') + body +
-      '<p class="tiny" style="text-align:center">Want to talk? <a class="link" href="#home">Ask in the circles</a></p></div></div>' };
+      '<p class="tiny" style="text-align:center">Private chat opens when you both say hi.</p></div></div>' };
   }
 
   var nearbyFilter = null;
@@ -1491,7 +1497,7 @@
     mine.unsubs = [B.listenMeetups(ck, got("list"), fail), B.listenRsvps(ck, got("rsvps"), fail)];
   }
   function meetById(id) { return (meet.list || []).filter(function (m) { return m.id === id && !meetHidden(m); })[0] || null; }
-  function meetHidden(m) { return m.uid !== myUid() && store.blocked.indexOf(m.host) >= 0; }
+  function meetHidden(m) { return m.uid !== myUid() && isBlocked(m.host, m.uid); }
   function meetRsvps(id) { return (meet.rsvps || []).filter(function (r) { return r.meetup === id; }).sort(function (a, b) { return meetMs(a.createdAt) - meetMs(b.createdAt); }); }
   function meetGoing(id) { return meetRsvps(id).some(function (r) { return r.uid === myUid(); }); }
   // Upcoming in her city, soonest first. A cancelled one stays only for its host
@@ -1561,7 +1567,7 @@
     if (wait || !m) return { tab: "meetups", html: bar + (wait || emptyState("🗓️", "This meetup isn't here", "It may have been removed.") +
       '<a class="btn btn-ghost btn-block" href="#meetups">See meetups</a>') + "</div>" };
     var w = meetWhen(m), going = meetGoing(id), rs = meetRsvps(id), past = meetMs(m.startsAt) <= Date.now();
-    var shown = rs.filter(function (r) { return r.uid === myUid() || store.blocked.indexOf(r.name) < 0; }), hiddenN = rs.length - shown.length;
+    var shown = rs.filter(function (r) { return r.uid === myUid() || !isBlocked(r.name, r.uid); }), hiddenN = rs.length - shown.length;
     var row = "display:flex;align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid var(--line)";
     var foot = m.cancelled ? '<p id="meet-cancelled" style="padding:12px;border-radius:12px;background:var(--peach)"><b>This meetup is cancelled.</b> ' + (mineToo ? "Moms who said they were going see this." : "The host called it off, so please don't go.") + "</p>"
       : past ? '<p class="muted" id="meet-past">This meetup has already started.</p>'
@@ -1744,16 +1750,244 @@
   };
 
   var MOCK_REPLIES = ["That sounds lovely 😊", "Haha same here! Toddler life 😅", "Yes! Let's do it. Saturday works for me.", "Aww thank you, that means a lot 💛", "I'll bring the chai ☕"];
-  // Real mode has no chat backend yet. Every mom in data.js (D.moms / D.chats) is
-  // fictional, so a real mom must never see them in Messages or open a chat with
-  // one (2026-10-12: Chats/DMs used to list the demo "accepted" moms in real mode).
-  function chatsSoon() {
+  // ---- Hellos and private chat, real mode (2026-12-28). Mirrors what the server has:
+  // out / inn = hellos she sent / got, by the other mom's uid; chats = inbox lines by
+  // chat id; priv = her own block / ignore / read marks by uid (null = not known yet).
+  // Kept in memory only and dropped on every auth change, so nothing of it, drafts
+  // included, can show for the next account on this device. data.js moms never appear.
+  var CHAT_MAX = 1000, REPORT_LAST = 20;
+  function freshChat() { return { out: null, inn: null, chats: null, priv: null, unsubs: [], openId: null, unsubMsgs: null, msgs: null, error: false, drafts: {}, busy: {}, marked: null, report: null }; }
+  var chat = freshChat();
+  function chatReady() { return !!(chat.out && chat.inn && chat.chats && chat.priv); }
+  function privOf(uid) { return (chat.priv && chat.priv[uid]) || {}; }
+  // By nickname: blocked on this device from a post. By uid: blocked on the server.
+  function isBlocked(name, uid) { return !!(name && store.blocked.indexOf(name) >= 0) || !!(uid && (store.blocked.indexOf(uid) >= 0 || privOf(uid).blocked)); }
+  function chatBlocks() { return Object.keys(chat.priv || {}).filter(function (u) { return chat.priv[u].blocked; }); }
+  function hiState(uid) { return !chatReady() ? "" : chat.inn[uid] ? (chat.out[uid] ? "open" : "waiting") : chat.out[uid] ? "sent" : "none"; }
+  function chatName(uid) {
+    var n = chat.inn && chat.inn[uid] ? chat.inn[uid].name : privOf(uid).name;
+    if (!n && near.moms) near.moms.list.forEach(function (m) { if (m.id === uid) n = m.nickname; });
+    return n || "Mom";
+  }
+  function chatLine(uid) { return chat.chats[window.Backend.chatId(myUid(), uid)]; }
+  function chatAt(uid) { var c = chatLine(uid); return c ? meetMs(c.lastAt) : Math.max(meetMs(chat.inn[uid].createdAt), meetMs(chat.out[uid].createdAt)); }
+  function newestFirst(at) { return function (a, b) { return at(b) - at(a); }; }
+  function helloIds() {
+    if (!chatReady()) return [];
+    return Object.keys(chat.inn).filter(function (u) { return !chat.out[u] && !privOf(u).ignored && !isBlocked(chat.inn[u].name, u); })
+      .sort(newestFirst(function (u) { return meetMs(chat.inn[u].createdAt); }));
+  }
+  function chatIds() {
+    if (!chatReady()) return [];
+    return Object.keys(chat.inn).filter(function (u) { return chat.out[u] && !privOf(u).blocked; }).sort(newestFirst(chatAt));
+  }
+  // Unread: the last message is hers and newer than my read mark, or she just said hi back.
+  function chatUnread(uid) {
+    var c = chatLine(uid), read = meetMs(privOf(uid).readAt);
+    return c ? c.lastFrom === uid && meetMs(c.lastAt) > read : !read && meetMs(chat.inn[uid].createdAt) > meetMs(chat.out[uid].createdAt);
+  }
+  function chatNews() { return helloIds().length > 0 || chatIds().some(chatUnread); }
+  function stopMsgs() { if (chat.unsubMsgs) chat.unsubMsgs(); chat.unsubMsgs = null; chat.openId = null; }
+  function syncChats(keep) {
+    var B = window.Backend;
+    chat.unsubs.forEach(function (f) { f(); }); chat.unsubs = [];
+    stopMsgs();
+    if (!keep) {
+      chat = freshChat();
+      var sheet = $("#sheet");  // an open or just-closed chat sheet can hold names and messages
+      if (sheet && sheet.querySelector('[data-act^="chat-"]')) { closeSheet(); sheet.innerHTML = ""; }
+    }
+    chat.error = false;
+    if (!B.user || !B.listenHellos || !hasAccess()) return;
+    var uid = B.user.uid, mine = chat;
+    var got = function (field, key) { return function (items) {
+      if (chat !== mine) return;
+      var before = chatBlocks().join(), map = {};
+      items.forEach(function (x) { map[x[key]] = x; });
+      chat[field] = map; chatChanged();
+      if (chatBlocks().join() !== before && ["home", "circle", "meetups", "meetup", "me"].indexOf(parseHash().name) >= 0) rerender();
+    }; };
+    chat.unsubs = [B.listenHellos(uid, "from", got("out", "to"), chatFailed(mine)), B.listenHellos(uid, "to", got("inn", "from"), chatFailed(mine)),
+      B.listenChats(uid, got("chats", "id"), chatFailed(mine)), B.listenChatPrivate(uid, got("priv", "id"), chatFailed(mine))];
+    if (parseHash().name === "chat") rerender();
+  }
+  function chatFailed(mine) { return function (e) {
+    console.error("MomSakhi: chat listener failed", e);
+    if (chat === mine) { chat.error = true; chatChanged(); }
+  }; }
+  function watchMsgs(uid) {
+    if (chat.openId === uid && chat.unsubMsgs) return;
+    stopMsgs(); chat.msgs = null; chat.openId = uid;
+    var mine = chat;
+    chat.unsubMsgs = window.Backend.listenMessages(window.Backend.chatId(myUid(), uid), function (items) {
+      if (chat !== mine || chat.openId !== uid) return;
+      chat.msgs = items; chatChanged();
+    }, chatFailed(mine));
+  }
+  // New data: only the messages are swapped while she has the chat open, so what she is
+  // typing (and her keyboard) stays put.
+  function chatChanged() {
+    var r = parseHash(), dot = $("#open-chats .dot"), box = $("#msgs"), scr = $("#screen");
+    if (dot) dot.hidden = !chatNews();
+    if (r.name === "chats" || r.name === "nearby") rerender();
+    if (r.name !== "chat") return;
+    if (box && $("#chat-text") && hiState(r.arg) === "open" && !privOf(r.arg).blocked && !chat.error) {
+      var low = scr.scrollHeight - scr.scrollTop - scr.clientHeight < 120;
+      box.innerHTML = msgsHtml(r.arg);
+      $("#chat-send").disabled = !!chat.busy[r.arg];
+      if (low) scr.scrollTop = scr.scrollHeight;
+    } else rerender();
+    markRead(r.arg);
+  }
+  // Private to her: the other mom gets no read receipt.
+  function markRead(uid) {
+    if (document.hidden || hiState(uid) !== "open" || !chat.msgs || !chatUnread(uid)) return;
+    var key = uid + (chatLine(uid) || {}).lastId;
+    if (chat.marked === key) return;
+    chat.marked = key;
+    window.Backend.setChatPrivate(myUid(), uid, { name: chatName(uid), read: true }).catch(function (e) { console.warn("MomSakhi: couldn't save the read mark", e); });
+  }
+  // A block (hers or mine) is refused by the server; don't suggest trying again.
+  function chatFail(what) { return function (e) {
+    if (errCode(e) !== "permission-denied") return failToast(what, null)(e);
+    console.error("MomSakhi: couldn't " + what, e); toast("Couldn't " + what + ". It can't be delivered to this mom.");
+  }; }
+  // One write per mom at a time; ok() runs only once the server has it.
+  function chatWrite(uid, el, p, what, ok) {
+    var mine = chat; chat.busy[uid] = true; busy(el);
+    var slow = setTimeout(function () { if (chat === mine) toast("Not saved yet. Check your connection — still trying."); }, 10000);
+    var end = function (f) { return function (x) { clearTimeout(slow); if (chat !== mine) return; delete chat.busy[uid]; el.disabled = false; f(x); chatChanged(); }; };
+    p.then(end(ok), end(chatFail(what)));
+  }
+  function hiButton(uid, label) {
+    return '<button class="btn btn-warm btn-sm" data-act="hi" data-id="' + esc(uid) + '"' + (chat.busy[uid] ? " disabled" : "") + ">👋 " + label + "</button>";
+  }
+  function hiActions(uid) {
+    var st = hiState(uid);
+    if (!st) return "";
+    return '<div class="mom-actions">' + (st === "open" ? '<a class="btn btn-primary btn-sm" href="#chat/' + esc(uid) + '" style="text-decoration:none">' + icon("chat") + "Message</a>"
+      : st === "sent" ? '<p class="tiny">👋 Hi sent. Chat opens if she says hi back.</p>'
+      : hiButton(uid, st === "waiting" && !privOf(uid).ignored ? "Say hi back" : "Say hi")) + "</div>";
+  }
+  function helloCard(uid) {
+    var h = chat.inn[uid], off = chat.busy[uid] ? " disabled" : "";
+    return '<article class="card mom hello-card"><div class="mom-top">' + avatar(h.name, "marigold", "lg") + '<div class="grow"><b>' + esc(h.name) + ' said hi 👋</b><span class="loc">' + esc(formatTime(h.createdAt)) + "</span></div>" +
+      '<button class="icon-btn" data-act="hi-menu" data-id="' + esc(uid) + '" aria-label="Block">' + icon("more") + "</button></div>" +
+      '<p class="tiny" style="margin-top:10px">Say hi back to open a private chat. If you ignore it, we won\'t tell her.</p>' +
+      '<div class="mom-actions">' + hiButton(uid, "Say hi back") + '<button class="btn btn-ghost btn-sm" data-act="hi-ignore" data-id="' + esc(uid) + '"' + off + ">Ignore</button></div></article>";
+  }
+  function msgsHtml(uid) {
+    var day = "", list = chat.msgs;
+    return '<div class="safety-pill">For your safety, don\'t share your address or money details. Block or report anytime from ⋯</div>' +
+      (!list ? '<p class="tiny" style="text-align:center">Loading…</p>' : !list.length ? '<p class="tiny" style="text-align:center" id="chat-empty">You both said hi. Write the first message.</p>'
+        : (list.length >= 200 ? '<p class="tiny" style="text-align:center">Showing the latest 200 messages</p>' : "") + list.map(function (m) {
+          var at = new Date(meetMs(m.createdAt)), d = fmtDay(at.getTime()), sep = d !== day ? '<div class="day-sep">' + (d === fmtDay(Date.now()) ? "Today" : esc(d)) + "</div>" : "";
+          day = d;
+          return sep + '<div class="msg ' + (m.from === uid ? "them" : "me") + '">' + esc(m.text) + '<span class="t">' + esc(at.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })) + "</span></div>";
+        }).join(""));
+  }
+  function chatNotReady() {
+    return chat.error ? emptyState("💬", "Couldn't load your messages", "Check your connection and try again.") + '<button class="btn btn-ghost btn-sm" data-act="chat-retry" id="chat-retry" style="justify-self:center">Try again</button>'
+      : chatReady() ? "" : '<p class="tiny" style="text-align:center">Loading…</p>';
+  }
+  function liveChat(uid) {
+    var wait = chatNotReady(), st = hiState(uid), blocked = privOf(uid).blocked, name = chatName(uid);
+    var note = function (title, text, btn) { return '<div class="blocked-note"><p><b>' + title + '</b></p><p class="tiny">' + text + "</p>" + (btn || "") + "</div>"; };
+    var open = !wait && !blocked && st === "open", body;
+    if (open) watchMsgs(uid);
+    if (wait) body = '<div class="inbox" style="padding-top:20px">' + wait + "</div>";
+    else if (blocked) body = note("You blocked " + esc(name), "Neither of you can send messages or hellos to the other.", '<button class="btn btn-ghost btn-sm" style="margin-top:12px" data-act="chat-unblock" data-id="' + esc(uid) + '">Unblock</button>');
+    else if (open) body = '<div class="msgs" id="msgs">' + msgsHtml(uid) + "</div>" +
+      '<div class="chat-input"><p class="tiny" id="chat-count" style="text-align:right"></p><div class="reply-inner"><textarea id="chat-text" data-input="chat-text" data-id="' + esc(uid) + '" rows="1" maxlength="' + CHAT_MAX + '" placeholder="Message ' + esc(name) + '…" aria-label="Message">' + esc(chat.drafts[uid] || "") + '</textarea><button class="send-btn" data-act="chat-send" data-id="' + esc(uid) + '" aria-label="Send" id="chat-send"' + (chat.busy[uid] ? " disabled" : "") + ">" + icon("send") + "</button></div></div>";
+    else if (st === "waiting") body = '<div class="inbox" style="padding-top:14px">' + helloCard(uid) + "</div>";
+    else body = note("Chat is locked", st === "sent" ? "Your hi is sent. Chat opens if she says hi back." : "Chat opens once you both say hi.", '<a class="btn btn-warm btn-sm" style="margin-top:12px;text-decoration:none" href="#nearby">Go to Nearby</a>');
+    return { tab: null, after: open ? function () { var el = $("#screen"); el.scrollTop = el.scrollHeight; markRead(uid); } : null, html:
+      '<div class="view chat-view" style="padding-bottom:0"><div class="chat-head"><button class="icon-btn" data-act="back" aria-label="Back">' + icon("back") + "</button>" +
+      (open || blocked ? avatar(name, "teal") + '<div class="grow"><b>' + esc(name) + "</b></div>" : '<div class="grow"><b>Messages</b></div>') +
+      (open ? '<button class="icon-btn" data-act="chat-menu" data-id="' + esc(uid) + '" aria-label="Block or report" id="chat-menu">' + icon("more") + "</button>" : "") + "</div>" + body + "</div>" };
+  }
+  function liveChats() {
+    var wait = chatNotReady(), rows = "", hellos = "", sent = 0;
+    if (!wait) {
+      hellos = helloIds().map(helloCard).join("");
+      rows = chatIds().map(function (u) {
+        var c = chatLine(u), n = chatUnread(u), text = c ? (c.lastFrom === u ? "" : "You: ") + c.lastText : "You both said hi. Write the first message.";
+        return '<a class="card inbox-row' + (n ? " unread" : "") + '" href="#chat/' + esc(u) + '" style="text-decoration:none;color:inherit">' + avatar(chatName(u), "teal") + '<div class="grow"><b>' + esc(chatName(u)) + "</b><span>" + esc(text) + "</span></div>" +
+          (n ? '<span class="tag marigold">New</span>' : '<span class="tiny">' + esc(formatTime(chatAt(u))) + "</span>") + "</a>";
+      }).join("");
+      sent = Object.keys(chat.out).filter(function (u) { return !chat.inn[u] && !privOf(u).blocked; }).length;
+    }
     return { tab: null, html:
       '<div class="view"><div class="backbar"><button class="icon-btn" data-act="back" aria-label="Back">' + icon("back") + '</button><span class="title">Messages</span></div>' +
-      '<div class="inbox" id="chats-soon">' + emptyState("💬", "Messages are coming soon", "Private chats between moms aren\'t live yet. For now, share and reply in the circles.") + "</div></div>" };
+      '<div class="inbox" id="inbox">' + (wait || (hellos + rows) || emptyState("💬", "No chats yet", "Turn on Nearby and say hi to a mom in your city. Chat opens when she says hi back.")) + "</div>" +
+      (sent ? '<p class="footer-note">' + sent + " hello" + (sent > 1 ? "s" : "") + " waiting for a reply</p>" : "") +
+      '<p class="footer-note">Only moms you\'ve both said hi to can message you.</p></div>' };
+  }
+  function chatAct(act, uid, el) {
+    var B = window.Backend, me = myUid(), name = chatName(uid);
+    if (act === "chat-retry") { syncNearby(true); rerender(); return; }
+    if (act === "chat-menu" || act === "hi-menu") {
+      openSheet("<h3>" + esc(name) + '</h3><div class="sheet-list">' +
+        (act === "chat-menu" ? '<button class="sheet-item" data-act="chat-report" data-id="' + esc(uid) + '" id="chat-report">' + icon("flag") + "<span>Report this chat<small>See what a moderator gets before you send</small></span></button>" : "") +
+        '<button class="sheet-item danger" data-act="chat-block" data-id="' + esc(uid) + '" id="chat-block">' + icon("block") + "<span>Block " + esc(name) + "<small>Neither of you can send messages or hellos to the other</small></span></button>" +
+        '<button class="sheet-item" data-act="sheet-close">' + icon("close") + "<span>Cancel</span></button></div>");
+      return;
+    }
+    if (act === "chat-report") {
+      var last = (chat.msgs || []).slice(-REPORT_LAST);
+      chat.report = { uid: uid, ids: last.map(function (m) { return m.id; }) };
+      openSheet("<h3>Report this chat</h3>" +
+        '<p class="tiny" id="report-what">A moderator will see: the reason you pick, ' + esc(name) + "'s nickname, both account IDs, and " +
+        (last.length ? (last.length === 1 ? "the 1 message below" : "the " + last.length + " messages below, from both of you,") + " with times. Nothing else in this chat, and nothing sent later." : "no messages, because there are none yet.") + " " + esc(name) + " won't be told.</p>" +
+        (last.length ? '<div id="report-preview" class="report-preview">' + last.map(function (m) { return "<p><b>" + (m.from === uid ? esc(name) : "You") + ":</b> " + esc(m.text) + "</p>"; }).join("") + "</div>" : "") +
+        '<p class="tiny"><b>Pick a reason to send the report</b></p><div class="sheet-list report-reasons">' +
+        REPORT_REASONS.map(function (r) { return '<button class="sheet-item" data-act="chat-report-send" data-id="' + esc(uid) + '">' + icon("flag") + "<span>" + r + "</span></button>"; }).join("") +
+        '<button class="sheet-item" data-act="sheet-close">' + icon("close") + "<span>Cancel</span></button></div>");
+      return;
+    }
+    if (!me || chat.busy[uid]) return;
+    if (act === "chat-send") {
+      var text = $("#chat-text").value.trim().slice(0, CHAT_MAX);
+      if (!text) { $("#chat-text").focus(); return; }
+      chat.drafts[uid] = $("#chat-text").value;
+      chatWrite(uid, el, B.sendMessage(me, uid, text), "send your message", function () {
+        var ta = $("#chat-text"), here = ta && ta.getAttribute("data-id") === uid;
+        if ((chat.drafts[uid] || "").trim() !== text) return;  // she typed on meanwhile
+        chat.drafts[uid] = "";
+        if (here) { ta.value = ""; ta.style.height = "auto"; $("#chat-count").textContent = ""; $("#screen").scrollTop = $("#screen").scrollHeight; }
+      });
+    } else if (act === "hi") {
+      var back = !!chat.inn[uid], nick = (near.mine && near.mine.nickname) || cleanNick(store.profile.nickname) || "Mom";
+      chatWrite(uid, el, B.sayHi(me, uid, nick), "send your hi", function () {
+        toast(back ? "You both said hi. Chat is open 🎉" : "Hi sent 👋"); if (back) go("#chat/" + uid);
+      });
+    } else if (act === "hi-ignore") {
+      chatWrite(uid, el, B.setChatPrivate(me, uid, { name: name, ignored: true }), "ignore this hi", function () { toast("Ignored. She won't be told."); });
+    } else if (act === "chat-block" || act === "chat-unblock") {
+      var on = act === "chat-block";
+      chatWrite(uid, el, B.setChatPrivate(me, uid, { name: name, blocked: on }), (on ? "block " : "unblock ") + name, function () { closeSheet(); toast(name + (on ? " is blocked" : " is unblocked")); });
+    } else if (act === "chat-report-send") {
+      var rep = chat.report; if (!rep || rep.uid !== uid) return;
+      chatWrite(uid, el, B.reportChat(me, uid, name, el.textContent.trim(), rep.ids), "send your report", function () { closeSheet(); toast("Thanks — a moderator will review within 24h"); });
+    }
+  }
+  var REPORT_REASONS = ["Unkind or shaming", "Harassment or bullying", "Unsafe advice", "Spam or selling", "Not a mom / fake profile", "Something else"];
+  // Moderation: a chat report. Moderators can open only the messages it names.
+  function modChat(r) {
+    var ids = r.messages || [], key = r.id + ":" + ids.join(), list = modState.postCache[key];
+    if (list === undefined && !modState.fetching[key]) {
+      modState.fetching[key] = true;
+      window.Backend.getMessages(String(r.postId).slice(5), ids).then(function (m) { return m; }, function (e) { console.error("MomSakhi: couldn't load reported messages", e); return null; })
+        .then(function (m) { modState.postCache[key] = m; if (parseHash().name === "mod") rerender(); });
+    }
+    return '<article class="card mod-item" id="mod-' + esc(r.id) + '"><div class="mod-meta"><span class="tag marigold">' + esc(r.reason) + '</span><span class="tiny">' + esc(formatTime(r.createdAt)) + "</span></div>" +
+      '<h3 class="mod-title">Private chat with ' + esc(r.aboutName) + '</h3><p class="tiny" style="word-break:break-all">Reported account: ' + esc(r.about) + "<br>Reported by: " + esc(r.reporterUid) + "</p>" +
+      (list === undefined ? '<p class="tiny">Loading…</p>' : !list ? '<p class="tiny">Couldn\'t load the messages. Reload to try again.</p>' : !list.length ? '<p class="tiny">No messages in this report.</p>'
+        : '<div class="report-preview">' + list.map(function (m) { return "<p><b>" + (m.from === r.about ? esc(r.aboutName) : "Reporter") + ":</b> " + esc(m.text) + ' <span class="tiny">' + esc(formatTime(m.createdAt)) + "</span></p>"; }).join("") + "</div>") +
+      '<div class="mod-actions"><button class="btn btn-ghost btn-sm" data-act="mod-keep" data-id="' + esc(r.id) + '">Close report</button></div><p class="tiny">Closing it also closes these messages to moderators.</p></article>';
   }
   V.chat = function (id) {
-    if (isRealMode()) return chatsSoon();
+    if (isRealMode()) return liveChat(id);
     var m = mom(id);
     if (!m) return V.chats();
     var blocked = store.blocked.indexOf(id) >= 0;
@@ -1774,7 +2008,7 @@
   };
 
   V.chats = function () {
-    if (isRealMode()) return chatsSoon();
+    if (isRealMode()) return liveChats();
     var rows = D.moms.filter(function (m) { return momStatus(m) === "accepted" && store.blocked.indexOf(m.id) < 0; }).map(function (m) {
       var msgs = store.chats[m.id] || D.chats[m.id] || [];
       var last = msgs[msgs.length - 1];
@@ -1856,7 +2090,7 @@
         "<p>Signing in with Google only tells us you have a Google account \u2014 we don\u2019t check identity or gender. " + name + " is a moderated community, so please keep it kind and report anything that feels off.</p>") +
       privacySection("🗂️", "What we store",
         "<p>When you sign in with Google, we receive your <b>name, email address and profile photo</b> from Google. We keep your name and email on your private profile so we know the account is yours.</p>" +
-        "<p>We also store what you add: your nickname, the stages and languages you pick, your <b>city if you add it</b>, your <b>posts and replies</b> (any photo you attach to a post, and whether each one is anonymous), the <b>reactions</b> you give, any posts you report, <b>meetups</b> you host or RSVP to, and <b>feedback notes</b> you send (with the page you sent them from and your browser type).</p>" +
+        "<p>We also store what you add: your nickname, the stages and languages you pick, your <b>city if you add it</b>, your <b>posts and replies</b> (any photo you attach to a post, and whether each one is anonymous), the <b>reactions</b> you give, any posts you report, <b>meetups</b> you host or RSVP to, the <b>hellos and private messages</b> you send, which moms you ignore or block in chat, and <b>feedback notes</b> you send (with the page you sent them from and your browser type).</p>" +
         "<p>When you join with an invite code, we also note <b>which code you used and when you joined</b>, so moderators can manage beta invites.</p>" +
         "<p>All of this lives in <b>Google Firebase</b> (Firebase Authentication and Cloud Firestore). A few settings are also kept in your browser on this device.</p>") +
       privacySection("👀", "What other moms see",
@@ -1866,6 +2100,12 @@
       privacySection("🫶", "Anonymous posts",
         "<p>When you post or reply anonymously, other moms see \u201cAnonymous mom\u201d instead of your name, and the post itself carries no account ID that links it to you.</p>" +
         "<p>We keep a separate, private record of which account wrote it. <b>Only " + name + " moderators can see it</b> \u2014 so they can act if a post is reported \u2014 and it lets you delete your own post. Anything you write in a post is visible to other moms, so leave out details that could identify you.</p>") +
+      privacySection("💬", "Private messages",
+        "<p>Private chat opens only when two moms have both said <b>hi</b>. A hi shows your nickname. If you ignore a hi, we don’t tell her.</p>" +
+        "<p>In the app, <b>only the two of you</b> can read your chat. Moderators can’t open chats. If one of you <b>reports</b> a chat, moderators can read only the messages in that report (at most the latest 20, from both of you, with times), along with your account IDs and the nickname of the mom who was reported, until they close the report. The other mom isn’t told.</p>" +
+        "<p>Messages are kept in Google Firebase. They are <b>not end-to-end encrypted</b>, so the few people who run " + name + "’s database could technically reach them there. Please don’t share your address, money details or passwords in a chat.</p>" +
+        "<p>If you <b>block</b> a mom in chat, neither of you can send the other a message or a hi. We don’t tell her, but her messages will stop going through.</p>" +
+        "<p>Messages can’t be edited or deleted in the app. Your hellos and chats stay if you leave Nearby, change city or sign out; signing out removes them from this device’s screen. When we delete your account, we delete your chats for the other mom too.</p>") +
       privacySection("🩺", "Not medical advice",
         "<p>Moms supporting moms \u2014 " + name + " is not a replacement for your doctor, midwife or therapist. Advice here comes from other moms\u2019 experience, not from professionals.</p>" +
         '<p><b>In an emergency, call your local emergency number now</b> (112 in India, 911 in the US and Canada, 999 in the UK). For support lines, see the <a href="#safety" id="privacy-safety">Safety centre &amp; crisis lines</a>.</p>') +
@@ -1876,7 +2116,7 @@
         "<li>Respect privacy: don\u2019t share another person\u2019s photos or personal details.</li></ul>" +
         "<p>Moderators may remove posts or replies that break these rules, and may remove accounts that keep breaking them.</p>") +
       privacySection("🗑️", "Deleting your account and data",
-        "<p>Sign in, tap <b>\u201cSend feedback\u201d</b> and write <b>\u201cDelete my account\u201d</b>. Because you are signed in, we know which account it is. We will delete your account and the data linked to it (profile, Nearby entry, posts, replies, reactions and feedback) <b>within 30 days</b>.</p>") +
+        "<p>Sign in, tap <b>\u201cSend feedback\u201d</b> and write <b>\u201cDelete my account\u201d</b>. Because you are signed in, we know which account it is. We will delete your account and the data linked to it (profile, Nearby entry, posts, replies, reactions, meetups, RSVPs, hellos, private chats and feedback) <b>within 30 days</b>.</p>") +
       privacySection("🚫", "No ads, no selling",
         "<p>We don\u2019t show ads and we never sell your data.</p>") +
       privacySection("📝", "Changes to these terms",
@@ -1895,9 +2135,8 @@
     ].map(function (o) {
       return '<button class="radio-row" role="radio" aria-checked="' + (store.msgPolicy === o[0]) + '" data-act="policy" data-v="' + o[0] + '"><span class="grow"><b>' + o[1] + "</b><span>" + o[2] + '</span></span><span class="radio"></span></button>';
     }).join("");
-    // Real mode: Nearby and Messages aren't live yet (see V.nearby / chatsSoon), so
-    // their settings would store nothing, and the demo stats are made-up numbers --
-    // hide all three rather than show controls/counts that aren't real.
+    // Real mode: the Nearby switch lives on the Nearby tab, only a mutual hi opens a
+    // chat (nothing to choose), and the demo stats are made-up numbers -- so hide all three.
     var real = isRealMode();
     return { tab: "me", html:
       '<div class="view"><header class="topbar"><h1>Me</h1></header>' +
@@ -1914,7 +2153,7 @@
       (real ? "" : '<div class="toggle-row"><div class="grow"><b>Show me to moms near me</b><span>Neighbourhood only · never exact location</span></div>' + switchEl(store.nearbyOn, "nearby-toggle", "Show me to moms near me", ' id="set-nearby"') + "</div>") + "</div></div>" +
       (real ? "" : '<div class="settings-group"><h3>Who can message me</h3><div class="card" role="radiogroup">' + policy + "</div></div>") +
       '<div class="settings-group"><h3>Safety</h3><div class="card">' +
-      '<button class="link-row" data-act="blocked-list">' + icon("block") + '<span class="grow">Blocked moms</span><span class="tiny">' + store.blocked.length + "</span>" + icon("chevron") + "</button>" +
+      '<button class="link-row" data-act="blocked-list">' + icon("block") + '<span class="grow">Blocked moms</span><span class="tiny">' + (store.blocked.length + chatBlocks().length) + "</span>" + icon("chevron") + "</button>" +
       '<button class="link-row" data-act="guidelines">' + icon("book") + '<span class="grow">Community guidelines</span>' + icon("chevron") + "</button>" +
       (canModerate() ? '<a class="link-row" href="#mod" id="open-mod" style="text-decoration:none;color:inherit">' + icon("flag") + '<span class="grow">Moderation' + (isRealMode() ? "" : " (demo)") + '</span><span class="tiny">' + modReports().length + " open</span>" + icon("chevron") + "</a>" : "") +
       '<a class="link-row" href="#safety" style="text-decoration:none;color:inherit">' + icon("shield") + '<span class="grow">Safety centre & crisis lines</span>' + icon("chevron") + "</a></div></div>" +
@@ -1992,6 +2231,7 @@
     var head = '<div class="view"><header class="topbar"><h1>Moderation</h1><button class="icon-btn" data-act="back" aria-label="Back">' + icon("back") + "</button></header>";
     if (!canModerate()) return { tab: "me", html: head + emptyState("🔒", "Moderators only", "This page is for " + esc(BRAND.name) + " moderators.") + "</div>" };
     var list = modReports().map(function (r) {
+      if (String(r.postId || "").indexOf("chat:") === 0) return modChat(r);
       var p = modPost(r.postId), mid = String(r.postId || "").indexOf("meetup:") === 0 ? r.postId.slice(7) : "";
       var title = p ? (p.title || "(no title)") : (p === null ? (mid ? "Meetup" : "Post") + " already removed or not found" : "Loading…");
       if (p && mid) p.body = "Meetup in " + p.city + ", at " + p.place + ". Hosted by " + p.host + ". " + p.desc;
@@ -3111,7 +3351,8 @@
         break;
       }
       case "mom-menu": { var mm = mom(id); reportSheet({ title: mm.nickname, subject: "this profile", momId: id, name: mm.nickname }); break; }
-      case "chat-menu": { var cm = mom(id); reportSheet({ title: "Chat with " + cm.nickname, subject: "this conversation", momId: id, name: cm.nickname }); break; }
+      case "hi": case "hi-ignore": case "hi-menu": case "chat-retry": case "chat-report": case "chat-report-send": case "chat-block": case "chat-unblock": chatAct(act, id, el); break;
+      case "chat-menu": { if (isRealMode()) { chatAct(act, id, el); break; } var cm = mom(id); reportSheet({ title: "Chat with " + cm.nickname, subject: "this conversation", momId: id, name: cm.nickname }); break; }
       case "ask-post-worry-skip":
         askDraft.skipWorry = true;
         closeSheet();
@@ -3140,9 +3381,8 @@
       case "fb-send": sendFeedback(el); break;
       case "report-start": {
         var lbl = el.getAttribute("data-label");
-        var reasons = ["Unkind or shaming", "Harassment or bullying", "Unsafe advice", "Spam or selling", "Not a mom / fake profile", "Something else"];
         openSheet("<h3>Why are you reporting " + esc(lbl) + '?</h3><p class="muted">They won\'t know it was you.</p><div class="sheet-list">' +
-          reasons.map(function (r) { return '<button class="sheet-item" data-act="report-done">' + icon("flag") + "<span>" + r + "</span></button>"; }).join("") + "</div>");
+          REPORT_REASONS.map(function (r) { return '<button class="sheet-item" data-act="report-done">' + icon("flag") + "<span>" + r + "</span></button>"; }).join("") + "</div>");
         break;
       }
       case "report-done":
@@ -3232,7 +3472,8 @@
       case "blocked-list": {
         var bl = store.blocked.map(function (b) { var bm = mom(b); var n2 = bm ? bm.nickname : b;
           return '<button class="sheet-item" data-act="unblock" data-who="' + esc(b) + '">' + avatar(n2, bm ? bm.hue : "plum", "sm") + "<span>" + esc(n2) + "<small>Tap to unblock</small></span></button>"; }).join("");
-        openSheet('<h3>Blocked moms</h3><p class="muted">' + (isRealMode() ? "You won\'t see their posts, replies or Nearby entry. They can still see yours." : "Blocked moms can\'t see you, message you, or reply to you.") + '</p><div class="sheet-list">' + (bl || '<p class="tiny" style="padding:10px 4px">No one blocked. 🌿</p>') + '<button class="sheet-item" data-act="sheet-close">' + icon("close") + "<span>Close</span></button></div>");
+        bl += chatBlocks().map(function (u) { return '<button class="sheet-item" data-act="chat-unblock" data-id="' + esc(u) + '">' + avatar(chatName(u), "plum", "sm") + "<span>" + esc(chatName(u)) + "<small>Blocked in chat too · tap to unblock</small></span></button>"; }).join("");
+        openSheet('<h3>Blocked moms</h3><p class="muted">' + (isRealMode() ? "You won\'t see their posts, replies or Nearby entry, except posts they make anonymously. They can still see yours." : "Blocked moms can\'t see you, message you, or reply to you.") + '</p><div class="sheet-list">' + (bl || '<p class="tiny" style="padding:10px 4px">No one blocked. 🌿</p>') + '<button class="sheet-item" data-act="sheet-close">' + icon("close") + "<span>Close</span></button></div>");
         break;
       }
       case "unblock": store.blocked.splice(store.blocked.indexOf(el.getAttribute("data-who")), 1); save(); closeSheet(); rerender(); toast("Unblocked"); break;
@@ -3361,6 +3602,7 @@
       case "seg": meetupsSeg = el.getAttribute("data-v"); rerender(); break;
       case "policy": store.msgPolicy = el.getAttribute("data-v"); save(); rerender(); break;
       case "chat-send": {
+        if (isRealMode()) { chatAct(act, id, el); break; }
         var ta = $("#chat-text"), t = ta.value.trim();
         if (!t) { ta.focus(); break; }
         var now = new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
@@ -3442,6 +3684,10 @@
       fbDraft.text = v.slice(0, FEEDBACK_MAX);
       var fc = $("#fb-count"); if (fc) fc.textContent = fbDraft.text.length + " / " + FEEDBACK_MAX;
       var fs = $("#fb-send"); if (fs && !fbDraft.sending) fs.disabled = !fbDraft.text.trim();
+    } else if (k === "chat-text") {
+      chat.drafts[e.target.getAttribute("data-id")] = v;
+      e.target.style.height = "auto"; e.target.style.height = Math.min(120, e.target.scrollHeight) + "px";
+      $("#chat-count").textContent = v.length > CHAT_MAX - 100 ? v.length + " / " + CHAT_MAX : "";
     } else if (k === "reply-text") {
       replyDraft.text = v;
       e.target.style.height = "auto"; e.target.style.height = Math.min(120, e.target.scrollHeight) + "px";
@@ -3529,7 +3775,7 @@
     if (live.postsDead) syncPosts();
     if (live.repliesDead) syncReplies();
     if (live.marksDead) syncMarks();
-    if (near.error) syncNearby(true);
+    if (near.error || chat.error) syncNearby(true);
   }
   // Snapshot "shape" minus reaction counts: equal before/after means only
   // reactions moved, so patchReactions() is enough and nothing re-renders.

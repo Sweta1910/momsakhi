@@ -106,7 +106,8 @@ def main():
         check("switch is on", state(p) == "true" and p.is_enabled("#nearby-toggle"))
         names = p.locator("article.mom b").all_inner_texts()
         check("same city shown whatever the case, not other cities, not herself", names == ["TestMango", "TestPebble", "TestTulip"], names)
-        check("no say-hi, map or distance", p.locator('[data-act="say-hi"], .map-card').count() == 0 and "km" not in text(p))
+        check("say hi on each listed mom only; no demo say-hi, map or distance", p.locator('[data-act="hi"]').count() == 3
+              and p.locator('[data-act="say-hi"], .map-card').count() == 0 and "km" not in text(p))
         shot(p, "list.png")
 
         # Live: someone leaves

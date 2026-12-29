@@ -60,6 +60,17 @@
     listenMyNearby: null,
     listenNearby: null,
     setNearby: null,
+    // Hellos and private chat (2026-12-28), see firestore.rules
+    chatId: null,
+    listenHellos: null,
+    listenChats: null,
+    listenChatPrivate: null,
+    listenMessages: null,
+    sayHi: null,
+    sendMessage: null,
+    setChatPrivate: null,
+    reportChat: null,
+    getMessages: null,
     // New-post push (2026-11-28): enablePush(uid) asks permission, gets an FCM
     // token, saves users/{uid} {fcmTokens:[token], notifyNewPosts:true};
     // disablePush(uid) deletes the token and sets notifyNewPosts:false.
@@ -425,6 +436,72 @@
           res.forEach(function(s) { s.forEach(function(d) { batch.delete(d.ref); }); });
           batch.delete(doc(db, "meetups", id));
           return batch.commit();
+        });
+      };
+
+      // ---- Hellos and private chat (2026-12-28; the paths are explained in
+      // firestore.rules). Writes are transactions for the same reason as setNearby: they
+      // resolve only once the server has them, and nothing shows as sent before that.
+      Backend.chatId = function(a, b) { return a < b ? a + "_" + b : b + "_" + a; };
+      function listenList(q, cb, onError) {
+        return onSnapshot(q, { includeMetadataChanges: true }, function(snap) {
+          if (snap.metadata.fromCache) return;
+          var items = [];
+          snap.forEach(function(d) { var x = d.data(); x.id = d.id; items.push(x); });
+          cb(items);
+        }, onError);
+      }
+      // side: "from" = hellos she sent, "to" = hellos she got.
+      Backend.listenHellos = function(uid, side, cb, onError) {
+        return listenList(query(collection(db, "hellos"), where(side, "==", uid)), cb, onError);
+      };
+      Backend.listenChats = function(uid, cb, onError) {
+        return listenList(query(collection(db, "chats"), where("moms", "array-contains", uid)), cb, onError);
+      };
+      Backend.listenChatPrivate = function(uid, cb, onError) {
+        return listenList(collection(db, "chatPrivate", uid, "moms"), cb, onError);
+      };
+      // The newest 200, oldest first.
+      Backend.listenMessages = function(chatId, cb, onError) {
+        var q = query(collection(db, "chats", chatId, "messages"), orderBy("createdAt", "desc"), limit(200));
+        return listenList(q, function(items) { cb(items.reverse()); }, onError);
+      };
+      Backend.sayHi = function(uid, to, name) {
+        return runTransaction(db, function(tx) {
+          tx.set(doc(db, "hellos", uid + "_" + to), { from: uid, to: to, name: name, createdAt: serverTimestamp() });
+          return Promise.resolve();
+        });
+      };
+      // The message and the inbox line, together or not at all.
+      Backend.sendMessage = function(uid, other, text) {
+        var chat = doc(db, "chats", Backend.chatId(uid, other)), msg = doc(collection(chat, "messages"));
+        return runTransaction(db, function(tx) {
+          tx.set(msg, { from: uid, text: text, createdAt: serverTimestamp() });
+          tx.set(chat, { moms: [uid, other].sort(), lastId: msg.id, lastFrom: uid, lastText: text, lastAt: serverTimestamp() });
+          return Promise.resolve();
+        });
+      };
+      // Her own notes about one mom: {name, blocked, ignored}; read: true stamps readAt.
+      Backend.setChatPrivate = function(uid, other, data) {
+        var d = plain(data);
+        if (d.read) { delete d.read; d.readAt = serverTimestamp(); }
+        return runTransaction(db, function(tx) {
+          tx.set(doc(db, "chatPrivate", uid, "moms", other), d, { merge: true });
+          return Promise.resolve();
+        });
+      };
+      Backend.reportChat = function(uid, other, otherName, reason, messageIds) {
+        var id = Backend.chatId(uid, other);
+        return runTransaction(db, function(tx) {
+          tx.set(doc(db, "reports", "chat_" + id + "_" + uid), { postId: "chat:" + id, reason: str(reason, "Reported").slice(0, 60),
+            reporterUid: uid, about: other, aboutName: otherName, messages: messageIds, createdAt: serverTimestamp() });
+          return Promise.resolve();
+        });
+      };
+      // Moderators: the reported messages, by id (rules refuse any other message).
+      Backend.getMessages = function(chatId, ids) {
+        return Promise.all(ids.map(function(id) { return getDoc(doc(db, "chats", chatId, "messages", id)); })).then(function(snaps) {
+          return snaps.filter(function(s) { return s.exists(); }).map(function(s) { return s.data(); });
         });
       };
 

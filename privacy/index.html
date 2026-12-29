@@ -57,7 +57,7 @@
     <h2><span aria-hidden="true">🗂️</span> What we store</h2>
     <div class="card">
       <p>When you sign in with Google, we receive your <b>name, email address and profile photo</b> from Google. We keep your name and email on your private profile so we know the account is yours.</p>
-      <p>We also store what you add: your nickname, the stages and languages you pick, your <b>city if you add it</b>, your <b>posts and replies</b> (any photo you attach to a post, and whether each one is anonymous), the <b>reactions</b> you give, any posts you report, <b>meetups</b> you host or RSVP to, and <b>feedback notes</b> you send (with the page you sent them from and your browser type).</p>
+      <p>We also store what you add: your nickname, the stages and languages you pick, your <b>city if you add it</b>, your <b>posts and replies</b> (any photo you attach to a post, and whether each one is anonymous), the <b>reactions</b> you give, any posts you report, <b>meetups</b> you host or RSVP to, the <b>hellos and private messages</b> you send, which moms you ignore or block in chat, and <b>feedback notes</b> you send (with the page you sent them from and your browser type).</p>
       <p>When you join with an invite code, we also note <b>which code you used and when you joined</b>, so moderators can manage beta invites.</p>
       <p>All of this lives in <b>Google Firebase</b> (Firebase Authentication and Cloud Firestore). A few settings are also kept in your browser on this device.</p>
     </div>
@@ -77,6 +77,17 @@
     <div class="card">
       <p>When you post or reply anonymously, other moms see “Anonymous mom” instead of your name, and the post itself carries no account ID that links it to you.</p>
       <p>We keep a separate, private record of which account wrote it. <b>Only MomSakhi moderators can see it</b> — so they can act if a post is reported — and it lets you delete your own post. Anything you write in a post is visible to other moms, so leave out details that could identify you.</p>
+    </div>
+  </section>
+
+  <section>
+    <h2><span aria-hidden="true">💬</span> Private messages</h2>
+    <div class="card">
+      <p>Private chat opens only when two moms have both said <b>hi</b>. A hi shows your nickname. If you ignore a hi, we don’t tell her.</p>
+      <p>In the app, <b>only the two of you</b> can read your chat. Moderators can’t open chats. If one of you <b>reports</b> a chat, moderators can read only the messages in that report (at most the latest 20, from both of you, with times), along with your account IDs and the nickname of the mom who was reported, until they close the report. The other mom isn’t told.</p>
+      <p>Messages are kept in Google Firebase. They are <b>not end-to-end encrypted</b>, so the few people who run MomSakhi’s database could technically reach them there. Please don’t share your address, money details or passwords in a chat.</p>
+      <p>If you <b>block</b> a mom in chat, neither of you can send the other a message or a hi. We don’t tell her, but her messages will stop going through.</p>
+      <p>Messages can’t be edited or deleted in the app. Your hellos and chats stay if you leave Nearby, change city or sign out; signing out removes them from this device’s screen. When we delete your account, we delete your chats for the other mom too.</p>
     </div>
   </section>
 
@@ -104,7 +115,7 @@
   <section>
     <h2><span aria-hidden="true">🗑️</span> Deleting your account and data</h2>
     <div class="card">
-      <p>Sign in, tap <b>“Send feedback”</b> and write <b>“Delete my account”</b>. Because you are signed in, we know which account it is. We will delete your account and the data linked to it (profile, Nearby entry, posts, replies, reactions and feedback) <b>within 30 days</b>.</p>
+      <p>Sign in, tap <b>“Send feedback”</b> and write <b>“Delete my account”</b>. Because you are signed in, we know which account it is. We will delete your account and the data linked to it (profile, Nearby entry, posts, replies, reactions, meetups, RSVPs, hellos, private chats and feedback) <b>within 30 days</b>.</p>
     </div>
   </section>
 

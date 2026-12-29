@@ -2016,7 +2016,7 @@ for (const [k, h] of Object.entries(pages)) {
   for (const n of people.concat(events)) ok(!h.includes(n), 'real ' + k + ' shows demo "' + n + '"');
   ok(!h.includes('data-act="say-hi"') && !h.includes('data-act="rsvp"') && !h.includes('chat-send') && !h.includes('map-card'), 'real ' + k + ' has demo controls');
 }
-ok(pages.chats.includes('Messages are coming soon') && pages['chat/' + D.moms[0].id].includes('Messages are coming soon'), 'chats coming soon: ' + pages.chats);
+ok([pages.chats, pages['chat/' + D.moms[0].id]].every(h => h.includes('Loading') && !h.includes('coming soon')), 'chats wait for the server: ' + pages.chats);
 ok(pages.nearbyOn === pages.nearbyOff && pages.nearbyOn.includes('Checking') && !pages.nearbyOn.includes('nearby-toggle'), 'nearby shows no switch before the server has answered');
 ok(!pages.meetups.includes('coming soon') && pages.meetups.includes('data-act="create-meetup"'), 'meetups are live');
 const home = w.AANGAN.V.home().html;

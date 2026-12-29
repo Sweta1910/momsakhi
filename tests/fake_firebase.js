@@ -18,11 +18,15 @@ export class GoogleAuthProvider { setCustomParameters() {} }
 export function getFirestore() { return {}; }
 export function initializeFirestore() { return {}; }
 const join = (parts) => parts.join("/").split("/").filter(Boolean).join("/");
-export function doc(db, ...p) { return { kind: "doc", path: join(p), id: join(p).split("/").pop() }; }
-export function collection(db, ...p) { return { kind: "col", path: join(p) }; }
+// doc(collection) with no id makes a new 20-character id, as Firestore does.
+export function doc(db, ...p) {
+  if (db && db.path) p = [db.path].concat(p.length ? p : [("auto" + Math.random().toString(36).slice(2) + "0".repeat(20)).slice(0, 20)]);
+  return { kind: "doc", path: join(p), id: join(p).split("/").pop() };
+}
+export function collection(db, ...p) { if (db && db.path) p = [db.path].concat(p); return { kind: "col", path: join(p) }; }
 export function query(c, ...cons) { return { kind: "col", path: c.path, cons }; }
 export function where(f, op, v) { return { where: [f, op, v] }; }
-export function orderBy() { return {}; }
+export function orderBy(f, dir) { return { orderBy: [f, dir === "desc" ? -1 : 1] }; }
 export function limit() { return {}; }
 export function serverTimestamp() { return Date.now(); }
 export function increment(n) { return { __inc: n }; }
@@ -36,7 +40,11 @@ function snapOf(path) {
 function colSnap(q) {
   const pre = q.path + "/", n = q.path.split("/").length + 1;
   let paths = Object.keys(S.docs).filter((k) => k.startsWith(pre) && k.split("/").length === n);
-  (q.cons || []).forEach((c) => { if (c.where) paths = paths.filter((k) => S.docs[k][c.where[0]] === c.where[2]); });
+  const num = (v) => (v && v.toMillis ? v.toMillis() : v || 0);
+  (q.cons || []).forEach((c) => {
+    if (c.where) paths = paths.filter((k) => { const v = S.docs[k][c.where[0]]; return c.where[1] === "array-contains" ? (v || []).includes(c.where[2]) : v === c.where[2]; });
+    if (c.orderBy) paths.sort((a, b) => c.orderBy[1] * (num(S.docs[a][c.orderBy[0]]) - num(S.docs[b][c.orderBy[0]])));
+  });
   const docs = paths.map(snapOf);
   return { metadata: { fromCache: false }, docs, size: docs.length, forEach: (f) => docs.forEach(f) };
 }
