@@ -3031,7 +3031,16 @@
       }
       case "toggle-anon-default":
         store.profile.anonByDefault = !store.profile.anonByDefault; askDraft.anon = null; save();
-        el.setAttribute("aria-checked", store.profile.anonByDefault); break;
+        el.setAttribute("aria-checked", store.profile.anonByDefault);
+        // Her profile on the server wins on the next load, so the choice must go there too.
+        if (isRealMode() && window.Backend.user && store.onboarded) {
+          busy(el);
+          window.Backend.saveProfile(window.Backend.user.uid, { anonByDefault: store.profile.anonByDefault }).then(function () { el.disabled = false; }, function (e) {
+            store.profile.anonByDefault = !store.profile.anonByDefault; askDraft.anon = null; save(); rerender();
+            failToast("save this setting", null)(e);
+          });
+        }
+        break;
       case "verify-phone":
         if (isRealMode()) { signInWithGoogle(null, el); break; }
         store.authMethod = "phone";
