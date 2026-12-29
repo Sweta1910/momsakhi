@@ -3042,7 +3042,7 @@
         // Her profile on the server wins on the next load, so the choice must go there too.
         if (isRealMode() && window.Backend.user && store.onboarded) {
           busy(el);
-          window.Backend.saveProfile(window.Backend.user.uid, { anonByDefault: store.profile.anonByDefault }).then(function () { el.disabled = false; }, function (e) {
+          window.Backend.saveProfile(window.Backend.user.uid, { anonByDefault: store.profile.anonByDefault }).then(function () { el.disabled = false; }).catch(function (e) {
             store.profile.anonByDefault = !store.profile.anonByDefault; askDraft.anon = null; save(); rerender();
             failToast("save this setting", null)(e);
           });
