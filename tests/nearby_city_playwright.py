@@ -162,6 +162,18 @@ def main():
         check("nothing about Nearby kept on the device", "nearby/" not in p.evaluate("JSON.stringify(localStorage)"))
         p.close()
 
+        # Poor connection: leaving Nearby takes a while, and the screen says so meanwhile
+        p = boot({ME: entry("TestSparrow", "Sunnyvale", "sunnyvale")})
+        p.goto(base + "#me")
+        p.evaluate("() => { const o = Backend.setNearby; window.__n = 0; Backend.setNearby = (...x) => { window.__n++; return new Promise((r) => setTimeout(r, 1200)).then(() => o(...x)); }; }")
+        p.click("#sign-out")
+        check("slow sign-out: the row says it is working", p.inner_text("#sign-out").strip() == "Signing out\u2026", p.inner_text("#sign-out"))
+        p.evaluate("document.querySelector('#sign-out').click()")
+        check("slow sign-out: a second tap does nothing", p.evaluate("window.__n") == 1, p.evaluate("window.__n"))
+        p.locator("#google-signin").wait_for(timeout=5000)
+        check("slow sign-out: it finishes", doc(p) is None)
+        p.close()
+
         # Entry exists but the city is gone on this device: she can still turn it off
         p = boot({ME: entry("TestSparrow", "Sunnyvale", "sunnyvale")}, city="")
         check("can turn off without a city set", state(p) == "true")

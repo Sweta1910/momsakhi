@@ -3472,11 +3472,13 @@
       }
       case "sign-out":
         if (window.Backend && window.Backend.isReal) {
+           // Leaving Nearby can take 5 s on a poor connection: say so, and take one tap only.
            var left = true;
+           busy(el); (el.querySelector(".grow") || el).textContent = "Signing out\u2026";
            leaveNearby().then(function (ok) { left = ok; return window.Backend.signOut(); }).then(function() {
              localStorage.removeItem(STORE_KEY); store = freshStore();
              go("#welcome"); toast(left ? "Signed out" : "Signed out, but you're still in Nearby");
-           }).catch(failToast("sign you out", null));
+           }).catch(function (e) { rerender(); failToast("sign you out", null)(e); });
         }
         break;
       case "hide-post": store.hidden.push(id); save(); closeSheet(); go("#home"); toast("Post hidden"); break;
