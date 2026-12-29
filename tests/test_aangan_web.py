@@ -2438,11 +2438,11 @@ class TestPostTypesTipsKidCirclesAnon(unittest.TestCase):
         self.assertIn("allow read: if isMember();", posts.split("allow create")[0])
         self.assertIn("return request.auth != null;", self.rules.split("function isMember()")[1][:80])
 
-    def test_attached_photo_is_saved_on_the_post(self):
+    def test_attached_photo_is_saved_and_rules_cap_it_at_330000(self):
         # The bug: the photo only lived on the optimistic local copy and vanished.
         self.assertIn("askDraft.intent, askDraft.photo).then(", self.app)
-        self.assertIn("photo.matches('^data:image/jpeg;base64,[A-Za-z0-9+/=]+$')", self.rules)
-        self.assertIn("photo.size() <= 300000", self.rules)
+        self.assertEqual(self.rules.count("photo[0:23] == 'data:image/jpeg;base64,'"), 2)  # create and edit
+        self.assertEqual(self.rules.count("photo.size() <= 330000"), 2)
         self.assertIn("var PHOTO_MAX = 300000;", self.app)
         node = _node()
         if not node:
