@@ -547,6 +547,30 @@
       // rules check each write (a non-moderator gets permission-denied for the lot).
       // A post that is already gone just has its reports cleared. Batches cap at 500
       // writes, far beyond a single post's replies at this community's size.
+      // One post, fast: a plain request with her sign-in token. The live channel can take
+      // seconds to come back after the app was in the background; this never waits for it.
+      function plainValue(v) {
+        if ("nullValue" in v) return null;
+        if ("integerValue" in v || "doubleValue" in v) return Number("integerValue" in v ? v.integerValue : v.doubleValue);
+        if ("timestampValue" in v) return Date.parse(v.timestampValue);
+        if ("arrayValue" in v) return (v.arrayValue.values || []).map(plainValue);
+        if ("mapValue" in v) return plainFields(v.mapValue.fields);
+        return "stringValue" in v ? v.stringValue : v.booleanValue;
+      }
+      function plainFields(f) { var o = {}; for (var k in f || {}) o[k] = plainValue(f[k]); return o; }
+      Backend.getPostNow = function(postId) {
+        var u = auth.currentUser;
+        if (Backend.usingEmulators || !u || !u.getIdToken) return Backend.getPost(postId);
+        return u.getIdToken().then(function(t) {
+          return fetch("https://firestore.googleapis.com/v1/projects/" + window.FIREBASE_CONFIG.projectId +
+            "/databases/(default)/documents/posts/" + encodeURIComponent(postId), { headers: { Authorization: "Bearer " + t } });
+        }).then(function(r) {
+          if (r.status === 404) return null;
+          if (!r.ok) throw new Error("post " + r.status);
+          return r.json().then(function(d) { var p = plainFields(d.fields); p.id = postId; return p; });
+        }).catch(function() { return Backend.getPost(postId); });
+      };
+
       Backend.removePost = function(postId) {
         var postRef = doc(db, "posts", postId);
         return Promise.all([

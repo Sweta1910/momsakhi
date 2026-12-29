@@ -347,11 +347,26 @@
       return store.hidden.indexOf(p.id) < 0 && !isBlocked(p.author, p.uid);
     });
   }
+  // The post on screen when the feed doesn't hold it (yet): fetched by its id, so a
+  // notification tap never waits for the whole feed. {id, post, done}
+  var opened = null;
+  function fetchOpened(id) {
+    if (post(id)) return;
+    var mine = opened = { id: id, post: null, done: false };
+    Promise.resolve(window.Backend.getPostNow(id)).catch(function (e) { console.warn("MomSakhi: couldn't fetch the post", e); return null; }).then(function (p) {
+      if (opened !== mine) return;
+      var shown = !!post(id);
+      mine.post = p; mine.done = true;
+      if (!shown) rerender();
+    });
+  }
   function post(id) {
-    if (window.Backend && window.Backend.isReal) {
+    if (window.Backend && (window.Backend.isReal || realConfigured())) {
       var arr = feedNow() || [];
       for (var i=0; i<arr.length; i++) if (arr[i].id === id) { arr[i].time = formatTime(arr[i].createdAt); return arr[i]; }
-      return null;
+      if (!opened || opened.id !== id || !opened.post) return null;
+      opened.post.time = formatTime(opened.post.createdAt);
+      return opened.post;
     }
     return byId(store.posts.concat(D.posts), id);
   }
@@ -1251,6 +1266,10 @@
   };
   V.q = function (id) {
     var p = post(id);
+    if (!p && liveOrLoading() && !(opened && opened.id === id && opened.done)) {
+      return { tab: null, html: '<div class="view"><div class="backbar"><button class="icon-btn" data-act="back" aria-label="Back">' + icon("back") +
+        '</button><span class="title">Community</span></div><div style="text-align:center;padding:40px 20px;color:var(--text-muted)">Opening post...</div></div>' };
+    }
     if (!p) return V.home();
     if (replyDraft.pid !== id) replyDraft = { pid: id, text: "", anon: false, nudge: null };
     var c = p.circle ? circle(p.circle) : null;
@@ -2407,6 +2426,7 @@
         r = { name: "welcome", arg: null };
       }
     }
+    if (r.name !== "q") opened = null;
     var view = V[r.name] || V.home;
     var out = view(r.arg);
     var screen = $("#screen");
@@ -3824,6 +3844,7 @@
     live.repliesDead = false;
     live.repliesSig = null;
     if (r.name !== "q" || !r.arg || !B.user || !hasAccess()) return;
+    fetchOpened(r.arg);
     B._unsubReplies = B.listenReplies(r.arg, function(reps) {
       live.retry = 0;
       var sig = contentSig(reps), same = sig === live.repliesSig;
@@ -3933,7 +3954,7 @@
     B._unsubPosts = B.listenPosts("all", function(posts) {
       live.retry = 0;
       var r = parseHash();
-      var had = r.name === "q" && (feedNow() || []).some(function (p) { return p.id === r.arg; });
+      var had = r.name === "q" && !!post(r.arg);
       var sig = contentSig(posts), same = sig === live.postsSig;
       live.postsSig = sig;
       B.posts = posts;
@@ -3989,6 +4010,11 @@
     // install prompt for the Home hint instead of its default mini-infobar.
     if ("serviceWorker" in navigator && /^https?:$/.test(location.protocol)) {
       reloadOnUpdate();
+      // A tapped notification while the app is open (firebase-messaging-sw.js).
+      navigator.serviceWorker.addEventListener("message", function (e) {
+        var h = e.data && e.data.openPost;
+        if (validReturn(h)) go(h);
+      });
       navigator.serviceWorker.register("sw.js", { scope: "./" }).catch(function (e) {
         console.warn("MomSakhi: service worker not registered", e);
       });

@@ -19,7 +19,7 @@ messaging.onBackgroundMessage(function (payload) {
   return self.registration.showNotification(d.title || "New post on MomSakhi", {
     body: d.body || "",
     icon: "icons/icon-192.png",
-    tag: d.postId ? "post-" + d.postId : "momsakhi-post",
+    tag: d.tag || "momsakhi-post",  // one per post or reply: a repeat replaces, never adds
     data: { url: d.url || "./" }
   });
 });
@@ -27,7 +27,14 @@ self.addEventListener("notificationclick", function (e) {
   e.notification.close();
   var url = new URL((e.notification.data && e.notification.data.url) || "./", self.location.href).href;
   e.waitUntil(clients.matchAll({ type: "window", includeUncontrolled: true }).then(function (cs) {
-    for (var i = 0; i < cs.length; i++) { if ("focus" in cs[i]) { cs[i].navigate(url); return cs[i].focus(); } }
+    // An open app is told which post to show. navigate() is refused here: the page
+    // belongs to sw.js, not to this worker, so the tap used to open nothing.
+    var home = new URL("./", self.location.href).href;
+    for (var i = 0; i < cs.length; i++) {
+      if (cs[i].url.split(/[?#]/)[0].replace(/index\.html$/, "") !== home) continue;
+      cs[i].postMessage({ openPost: new URL(url).hash });
+      return cs[i].focus();
+    }
     return clients.openWindow(url);
   }));
 });

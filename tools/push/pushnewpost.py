@@ -13,8 +13,11 @@ one "N new posts" message per mom).
 Credential: env FIREBASE_SA_JSON (the service-account JSON itself; a GitHub
 Actions secret), else the file at env FIREBASE_SA_PATH (default
 firebase-sa.json in the cwd).
-Runs from .github/workflows/push-sender.yml with --watch: polls every 20 s, so a
-new post is pushed within ~20 s; the */5 schedule stays as the backup.
+Runs from .github/workflows/push-sender.yml with --watch: polls every 5 s (once a
+minute in quiet hours), so a new post is pushed within a few seconds.
+This is the ONLY sender. An event is saved as sent BEFORE it goes out, and only if
+nobody else saved in between, so a crash or a second copy can never send it twice.
+_push/state also keeps the last sends ("log": post, device hash, times) for checking.
 
 Usage:
   pushnewpost.py --dry                 read live Firestore, print plan, send nothing
@@ -24,17 +27,20 @@ Usage:
 """
 import argparse
 import datetime as dt
+import hashlib
 import json
 import os
 import sys
 import time
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from zoneinfo import ZoneInfo
 
 SA_PATH = os.environ.get("FIREBASE_SA_PATH", "firebase-sa.json")
 STATE_DOC = "_push/state"
 SENT_KEEP = 500
+LOG_KEEP = 100
 PROJECT = "aangan-6a58c"
 SITE = "https://momsakhi.com/"
 PT = ZoneInfo("America/Los_Angeles")
@@ -90,7 +96,7 @@ def plan(data, sent, now):
         else:
             title, body = f"{len(mine)} new posts on MomSakhi", snippet(posts[mine[-1]].get("title") or "")
         out.append({"keys": [f"post:{pid}:{uid}" for pid in mine], "uid": uid,
-                    "title": title, "body": body, "url": f"{SITE}#q/{mine[-1]}"})
+                    "title": title, "body": body, "url": f"{SITE}#q/{mine[-1]}", "tag": f"post-{mine[-1]}"})
 
     def to_author(kind, pid, actor, key, title, body):
         author = authors.get(pid)
@@ -102,7 +108,7 @@ def plan(data, sent, now):
             skipped.append(f"{kind} {key}: already sent"); return
         if not want(author, "notifyReplies"):
             skipped.append(f"{kind} on {pid} -> {author}: notifyReplies off"); return
-        out.append({"keys": [key], "uid": author, "title": title, "body": body, "url": f"{SITE}#q/{pid}"})
+        out.append({"keys": [key], "uid": author, "title": title, "body": body, "url": f"{SITE}#q/{pid}", "tag": key})
 
     for r in data.get("replies", []):
         pid = r["post"]
@@ -112,7 +118,11 @@ def plan(data, sent, now):
 
 
 # ---------------------------------------------------------------- Firestore I/O
+_token = {"value": None, "until": 0}
+
+
 def access_token():
+    if time.time() < _token["until"]: return _token["value"]
     import jwt  # PyJWT + cryptography (tools/push/requirements.txt)
     sa = load_sa()
     t = int(time.time())
@@ -122,7 +132,8 @@ def access_token():
                            sa["private_key"], algorithm="RS256")
     body = f"grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Ajwt-bearer&assertion={assertion}".encode()
     r = urllib.request.urlopen(urllib.request.Request("https://oauth2.googleapis.com/token", body), timeout=30)
-    return json.load(r)["access_token"]
+    _token.update(value=json.load(r)["access_token"], until=t + 3000)
+    return _token["value"]
 
 
 def load_sa():
@@ -142,11 +153,21 @@ def _enc(v):
 
 
 def load_state(tok):
-    return _get(tok, STATE_DOC) or {}
+    """The saved state; "_at" is its version, which save_state insists on."""
+    try:
+        d = _req(tok, f"{FS}/{STATE_DOC}")
+    except urllib.error.HTTPError as e:
+        if e.code == 404: return {}
+        raise
+    return dict(_doc(d), _at=d["updateTime"])
 
 
 def save_state(tok, state):
-    _req(tok, f"{FS}/{STATE_DOC}", {"fields": {k: _enc(v) for k, v in state.items()}}, method="PATCH")
+    """Fails if another sender saved since we loaded: then nothing is sent."""
+    only = {"updateTime": state["_at"]} if state.get("_at") else {"exists": False}
+    doc = {"name": f"{FS.split('/v1/')[1]}/{STATE_DOC}", "fields": {k: _enc(v) for k, v in state.items() if k != "_at"}}
+    d = _req(tok, f"{FS}:commit", {"writes": [{"update": doc, "currentDocument": only}]})
+    state["_at"] = d["writeResults"][0].get("updateTime") or d["commitTime"]
 
 
 def _req(tok, url, payload=None, method=None):
@@ -229,14 +250,21 @@ def _since_users(tok):
 
 def send(tok, token, m):
     msg = {"message": {"token": token,
-                       "data": {"title": m["title"], "body": m["body"], "url": m["url"]},
-                       "webpush": {"headers": {"Urgency": "normal", "TTL": "86400"}, "fcm_options": {"link": m["url"]}}}}
-    try:
-        _req(tok, f"https://fcm.googleapis.com/v1/projects/{PROJECT}/messages:send", msg)
-        return "ok"
-    except urllib.error.HTTPError as e:
-        body = e.read()
-        return "dead" if e.code == 404 or b"UNREGISTERED" in body else f"err {e.code}"
+                       "data": {"title": m["title"], "body": m["body"], "url": m["url"], "tag": m["tag"]},
+                       # high: a sleeping phone shows it now, not at its next wake-up
+                       "android": {"priority": "HIGH"},
+                       "webpush": {"headers": {"Urgency": "high", "TTL": "86400"}, "fcm_options": {"link": m["url"]}}}}
+    for wait in (1, 3, None):
+        try:
+            _req(tok, f"https://fcm.googleapis.com/v1/projects/{PROJECT}/messages:send", msg)
+            return "ok"
+        except urllib.error.HTTPError as e:
+            body = e.read()
+            if e.code == 404 or b"UNREGISTERED" in body: return "dead"
+            if e.code not in (429, 503) or wait is None: return f"err {e.code}"  # these two: FCM took nothing, try again
+            time.sleep(wait)
+        except OSError as e:  # no answer: it may have gone out, so never again
+            return f"err {type(e).__name__}"
 
 
 def drop_token(tok, uid, token):
@@ -255,13 +283,16 @@ def main(argv=None):
     a = ap.parse_args(argv)
     if a.watch and not (a.fixture or a.now):
         end = time.time() + a.watch
+        a.state = None  # kept between polls (saves a read each); reloaded after any failure
         while True:
+            every = 60 if quiet(dt.datetime.now(dt.timezone.utc)) else a.every
             try:
                 once(a)
             except Exception as e:  # one bad poll must not end the watch
+                a.state = None
                 print("poll failed:", repr(e))
-            if time.time() + a.every > end: return 0
-            time.sleep(a.every)
+            if time.time() + every > end: return 0
+            time.sleep(every)
     return once(a)
 
 
@@ -277,7 +308,8 @@ def once(a):
         if not have_sa():
             sys.exit("no credential: set FIREBASE_SA_JSON or FIREBASE_SA_PATH")
         tok = access_token()
-        state = load_state(tok)
+        state = getattr(a, "state", None) or load_state(tok)
+        a.state = state
     cur = state.get("cursors") or {"posts": start, "replies": start, "marks": start}  # first run: only future events
     sent = set(state.get("sent", []))
     if a.fixture:
@@ -286,23 +318,34 @@ def once(a):
         data, hi = fetch_live(tok, cur)
     msgs, skipped = plan(data, sent, now)
     for s in skipped: print("SKIP", s)
+    if not msgs: print(dt.datetime.now(dt.timezone.utc).strftime("%H:%M:%SZ"), "nothing to send")
+    jobs = []  # (message, token): each device once per event, even if two accounts share it
     for m in msgs:
-        toks = (data["users"].get(m["uid"]) or {}).get("fcmTokens") or []
+        toks = sorted(set((data["users"].get(m["uid"]) or {}).get("fcmTokens") or []))
         if a.dry:
             print(f"WOULD SEND -> {m['uid']} ({len(toks)} device{'s' * (len(toks) != 1)}): {m['title']} | {m['body']} | {m['url']}")
-            continue
-        for t in toks:
-            res = send(tok, t, m)
-            print(dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"), f"SENT -> {m['uid']}: {m['title']} [{res}]")
-            if res == "dead": drop_token(tok, m["uid"], t)
+        jobs += [(m, t) for t in toks if not any(t == t2 and m["tag"] == m2["tag"] for m2, t2 in jobs)]
         sent.update(m["keys"])
-    if not msgs: print(dt.datetime.now(dt.timezone.utc).strftime("%H:%M:%SZ"), "nothing to send")
     if a.dry or (not msgs and hi == cur and state.get("cursors")): return 0
     if not quiet(now): state["cursors"] = hi
     else: state.setdefault("cursors", cur)
     order = list(state.get("sent", []))  # oldest first; keep insertion order to bound by age
     order += [k for k in sorted(sent) if k not in set(order)]
     state["sent"] = order[-SENT_KEEP:]
+    save_state(tok, state)  # claimed: from here on nobody sends these again
+    if not jobs: return 0
+
+    def deliver(job):
+        m, t = job
+        return send(tok, t, m), dt.datetime.now(dt.timezone.utc).isoformat(timespec="milliseconds")
+    with ThreadPoolExecutor(8) as pool:
+        results = list(pool.map(deliver, jobs))
+    for (m, t), (res, at) in zip(jobs, results):
+        print(at, f"SENT -> {m['uid']}: {m['title']} [{res}]")
+        if res == "dead": drop_token(tok, m["uid"], t)
+        state.setdefault("log", []).append({"tag": m["tag"], "device": hashlib.sha256(t.encode()).hexdigest()[:12],
+                                            "at": at, "result": res})
+    state["log"] = state["log"][-LOG_KEEP:]
     save_state(tok, state)
     return 0
 

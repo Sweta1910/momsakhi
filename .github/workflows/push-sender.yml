@@ -3,7 +3,7 @@ name: push-sender
 # needs no pages/contents write permission and touches no site files.
 on:
   schedule:
-    - cron: '*/5 * * * *'
+    - cron: '17 * * * *'
   workflow_dispatch:
 permissions:
   contents: read
@@ -14,7 +14,7 @@ concurrency:
 jobs:
   send:
     runs-on: ubuntu-latest
-    timeout-minutes: 9
+    timeout-minutes: 350
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -23,11 +23,12 @@ jobs:
           cache: pip
           cache-dependency-path: tools/push/requirements.txt
       - run: pip install -r tools/push/requirements.txt
-      - run: python tools/push/pushnewpost.py --watch 290 --every 20
+      - run: python tools/push/pushnewpost.py --watch 20000 --every 5
         env:
           FIREBASE_SA_JSON: ${{ secrets.FIREBASE_SA_JSON }}
-      # Each run polls every 20 s for ~5 min (instant pushes), then re-dispatches
-      # itself; the */5 schedule is the backup. Idempotent (Firestore _push/state).
+      # Each run polls every 5 s for ~5.5 h, then re-dispatches itself (about half a
+      # minute without a sender); the hourly schedule is the backup. After changing
+      # tools/push, cancel the running job: the next one starts on the new code. Idempotent (Firestore _push/state).
       - name: chain next run
         if: always()
         env:
