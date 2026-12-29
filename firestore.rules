@@ -156,6 +156,7 @@ service cloud.firestore {
     // read any (support) and delete one (revoke beta access).
     match /members/{uid} {
       allow get: if request.auth != null && (request.auth.uid == uid || isModerator());
+      allow list: if isModerator();
       allow create: if request.auth != null && request.auth.uid == uid &&
                     request.resource.data.keys().hasOnly(['code', 'joinedAt']) &&
                     request.resource.data.joinedAt == request.time &&

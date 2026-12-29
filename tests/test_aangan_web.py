@@ -2276,7 +2276,7 @@ ok(!boot({}).w.AANGAN.V.mod().html.includes('Invite codes'), 'demo shows invites
         i = self.rules.index(header)
         return self.rules[i:self.rules.index("\n    }", i)]
 
-    def test_rules_invites_members_and_gate(self):
+    def test_rules_invites_members_listed_by_moderators_only_and_gate(self):
         r = self.rules
         inv = self._block("match /invites/{code}")
         self.assertIn("allow get: if request.auth != null;", inv)
@@ -2291,7 +2291,8 @@ ok(!boot({}).w.AANGAN.V.mod().html.includes('Invite codes'), 'demo shows invites
         self.assertIn("request.resource.data.keys().hasOnly(['code', 'joinedAt'])", mem)
         self.assertIn("request.resource.data.joinedAt == request.time", mem)
         self.assertNotIn("update", mem)
-        self.assertNotIn("allow list", mem)
+        self.assertIn("allow list: if isModerator();", mem)
+        self.assertEqual(mem.count("allow list"), 1)
         self.assertNotIn("allow read", mem)
         bump = r[r.index("function redeemBump(code)"):r.index("function validNewInvite(code)")]
         for s in ("affectedKeys().hasOnly(['uses'])", "request.resource.data.uses == resource.data.uses + 1",
