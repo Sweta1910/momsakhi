@@ -312,11 +312,25 @@
   // speed-fix: the last feed, kept on this device so a cold start paints it
   // before Firebase has even loaded (replaced by the first live snapshot).
   var FEED_KEY = "momsakhi.feed.v1";
-  function cachedFeed() { try { return JSON.parse(localStorage.getItem(FEED_KEY) || "null"); } catch (e) { return null; } }
+  var FEED_PHOTOS = 1500000;  // characters of photos kept: more would fill localStorage and nothing would be saved
+  var savedFeed;  // parsed once per load
+  function cachedFeed() {
+    if (savedFeed === undefined) { try { savedFeed = JSON.parse(localStorage.getItem(FEED_KEY) || "null"); } catch (e) { savedFeed = null; } }
+    return savedFeed;
+  }
+  // The live posts, or the saved ones for a returning member until the first live
+  // snapshot. Signed out, Backend.posts is [] so the saved feed is never shown.
+  function feedNow() {
+    var B = window.Backend;
+    if (B.posts) return B.posts;
+    return store.memberUid && (!B.user || B.user.uid === store.memberUid) ? cachedFeed() : null;
+  }
   function keepFeed(posts) {
+    var room = FEED_PHOTOS;
     try {
       localStorage.setItem(FEED_KEY, JSON.stringify(posts.slice(0, 30).map(function (p) {
         var c = {}; for (var k in p) c[k] = p[k];
+        if (c.photo && (room -= c.photo.length) < 0) delete c.photo;
         var t = p.createdAt; c.createdAt = t && typeof t.toDate === "function" ? t.toDate().getTime() : t;
         return c;
       })));
@@ -324,8 +338,7 @@
   }
   function allPosts() {
     if (window.Backend && (window.Backend.isReal || realConfigured())) {
-       var src = window.Backend.posts || (!window.Backend.isReal && store.memberUid ? cachedFeed() : null);
-       return (src || []).filter(function (p) {
+       return (feedNow() || []).filter(function (p) {
          p.time = formatTime(p.createdAt);
          return store.hidden.indexOf(p.id) < 0 && !isBlocked(p.author, p.uid);
        });
@@ -336,7 +349,7 @@
   }
   function post(id) {
     if (window.Backend && window.Backend.isReal) {
-      var arr = window.Backend.posts || [];
+      var arr = feedNow() || [];
       for (var i=0; i<arr.length; i++) if (arr[i].id === id) { arr[i].time = formatTime(arr[i].createdAt); return arr[i]; }
       return null;
     }
@@ -1140,7 +1153,7 @@
     var circles = D.circles.map(function (c) {
       return '<a class="card circle-card" href="#circle/' + c.id + '" style="text-decoration:none;color:inherit"><span class="ce">' + c.emoji + "</span><b>" + esc(c.name) + "</b><span>" + circleCount(c) + "</span></a>";
     }).join("");
-    var isLoading = window.Backend && window.Backend.isReal && window.Backend.posts === null;
+    var isLoading = window.Backend && liveOrLoading() && !feedNow();
     var all = allPosts();
     var savedCount = Object.keys(store.saved || {}).filter(function (k) { return store.saved[k]; }).length;
     var feedPosts = homeSeg === "saved" ? all.filter(function (p) { return isSaved(p.id); })
@@ -3920,7 +3933,7 @@
     B._unsubPosts = B.listenPosts("all", function(posts) {
       live.retry = 0;
       var r = parseHash();
-      var had = r.name === "q" && (B.posts || []).some(function (p) { return p.id === r.arg; });
+      var had = r.name === "q" && (feedNow() || []).some(function (p) { return p.id === r.arg; });
       var sig = contentSig(posts), same = sig === live.postsSig;
       live.postsSig = sig;
       B.posts = posts;
@@ -3932,6 +3945,25 @@
       else if (r.name === "q" && !had) rerender();
       else patchReactions();
     }, healListener("posts", "load posts"));
+  }
+
+  // A new version took over while this page still runs the old one: load it now if
+  // she hasn't touched the screen yet, else when she next leaves the app. Never
+  // while she is typing, has a sheet open or is on a screen with a draft.
+  function reloadOnUpdate() {
+    var sw = navigator.serviceWorker, touched = false, waiting = false;
+    if (!sw.controller) return;  // first visit: this page is already the newest
+    function tryReload() {
+      var el = document.activeElement;
+      if (!waiting || (touched && !document.hidden) || !$("#sheet").hidden || isSigningIn() || pendingSignInHandler) return;
+      if (["home", "tips", "circle", "nearby", "meetups", "chats", "me"].indexOf(parseHash().name) < 0) return;
+      if (el && /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName)) return;
+      waiting = false;
+      location.reload();
+    }
+    ["pointerdown", "keydown"].forEach(function (t) { document.addEventListener(t, function () { touched = true; }, true); });
+    sw.addEventListener("controllerchange", function () { waiting = true; tryReload(); });
+    document.addEventListener("visibilitychange", tryReload);
   }
 
   document.addEventListener("DOMContentLoaded", function () {
@@ -3956,6 +3988,7 @@
     // works under /momsakhi/ on Pages and at / on localhost) and keep Chrome's
     // install prompt for the Home hint instead of its default mini-infobar.
     if ("serviceWorker" in navigator && /^https?:$/.test(location.protocol)) {
+      reloadOnUpdate();
       navigator.serviceWorker.register("sw.js", { scope: "./" }).catch(function (e) {
         console.warn("MomSakhi: service worker not registered", e);
       });

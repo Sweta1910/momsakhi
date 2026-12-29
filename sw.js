@@ -17,7 +17,7 @@
  * the new worker; skipWaiting + clients.claim make it take over immediately
  * and old shell caches are deleted on activate.
  */
-var VERSION = "6a00012";
+var VERSION = "6a00013";
 var CACHE = "momsakhi-shell-" + VERSION;
 var SHELL = [
   "./",
@@ -42,7 +42,11 @@ var SEO_FILES = /\/(robots\.txt|sitemap\.xml|icons\/og-image\.png)$/;
 
 self.addEventListener("install", function (event) {
   event.waitUntil(
-    caches.open(CACHE).then(function (cache) { return cache.addAll(SHELL); })
+    caches.open(CACHE).then(function (cache) { 
+      // "reload" skips the browser's 10-minute copy: without it a new version could
+      // save the OLD index.html and keep showing the old app.
+      return cache.addAll(SHELL.map(function (u) { return new Request(u, { cache: "reload" }); }));
+    })
       .then(function () { return self.skipWaiting(); })
   );
 });
@@ -58,7 +62,7 @@ self.addEventListener("activate", function (event) {
 });
 
 function networkFirst(request) {
-  return fetch(request).then(function (res) {
+  return fetch(request, { cache: "no-cache" }).then(function (res) {
     if (res && res.ok) {
       var copy = res.clone();
       caches.open(CACHE).then(function (c) { c.put(request, copy); });
