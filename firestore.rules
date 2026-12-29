@@ -340,6 +340,54 @@ service cloud.firestore {
       allow read, delete: if isModerator();
     }
 
+    // ---- Meetups (2026-12-28). Signed-in moms read. A meetup and an RSVP carry the
+    // mom's uid and nickname, exactly like a NAMED post does. Anonymous posts carry no
+    // uid, and /postAuthors, /userReactions and /profiles are not readable by other
+    // moms, so nothing here can be joined to an anonymous post.
+    function shortText(v, min, max) { return v is string && v.size() >= min && v.size() <= max; }
+    match /meetups/{meetupId} {
+      allow read: if isMember();
+      allow create: if isMember() && meetupId.matches('^[A-Za-z0-9]{20}$') &&
+                    request.resource.data.keys().hasOnly(['uid', 'host', 'title', 'place', 'desc', 'city', 'cityKey', 'tz', 'startsAt', 'cancelled', 'createdAt']) &&
+                    request.resource.data.uid == request.auth.uid &&
+                    shortText(request.resource.data.host, 1, 20) &&
+                    shortText(request.resource.data.title, 3, 80) &&
+                    shortText(request.resource.data.place, 3, 100) &&
+                    shortText(request.resource.data.desc, 0, 600) &&
+                    shortText(request.resource.data.city, 1, 40) &&
+                    shortText(request.resource.data.cityKey, 1, 60) &&
+                    shortText(request.resource.data.tz, 1, 60) &&
+                    request.resource.data.startsAt is timestamp &&
+                    request.resource.data.startsAt > request.time &&
+                    request.resource.data.startsAt < request.time + duration.value(366, 'd') &&
+                    request.resource.data.cancelled == false &&
+                    request.resource.data.createdAt == request.time;
+      // The only edit is a one-way cancel, so moms who are going get to see it.
+      allow update: if isMember() && (resource.data.uid == request.auth.uid || isModerator()) &&
+                    resource.data.cancelled == false && request.resource.data.cancelled == true &&
+                    request.resource.data.diff(resource.data).affectedKeys().hasOnly(['cancelled', 'cancelledAt']) &&
+                    request.resource.data.cancelledAt == request.time;
+      allow delete: if isModerator();
+    }
+    // One doc per mom per meetup (the id is built from her own uid), so the number of
+    // docs IS the count: no counter field to forge. Never edited; she may delete hers.
+    match /meetupRsvps/{rsvpId} {
+      function meetupOf(d) { return get(/databases/$(database)/documents/meetups/$(d.meetup)).data; }
+      allow read: if isMember();
+      allow create: if isMember() &&
+                    request.resource.data.keys().hasOnly(['meetup', 'uid', 'name', 'cityKey', 'createdAt']) &&
+                    request.resource.data.uid == request.auth.uid &&
+                    shortText(request.resource.data.meetup, 20, 20) &&
+                    rsvpId == request.resource.data.meetup + '_' + request.auth.uid &&
+                    shortText(request.resource.data.name, 1, 20) &&
+                    request.resource.data.createdAt == request.time &&
+                    meetupOf(request.resource.data).uid != request.auth.uid &&
+                    meetupOf(request.resource.data).cancelled == false &&
+                    meetupOf(request.resource.data).startsAt > request.time &&
+                    meetupOf(request.resource.data).cityKey == request.resource.data.cityKey;
+      allow delete: if isMember() && (resource.data.uid == request.auth.uid || isModerator());
+    }
+
     // Feedback ("Send feedback" button): NOT behind the beta gate (2026-10-12), so a
     // signed-in mom without a code can still write to us. Any signed-in mom can send a note as herself
     // (uid can't be spoofed), with exactly these keys, 1-1000 chars of text and a
