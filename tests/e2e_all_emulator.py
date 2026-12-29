@@ -371,7 +371,7 @@ async def story(browser, base, old_base):
     check("2 named and anonymous posts survive a reload", "Which stroller for monsoon roads?" in feed and "Feeling low after the second baby" in feed and "Anonymous mom" in feed)
     p = await fields("posts/" + mine)
     check("2 reply and reaction counts are right on the server", p.get("replyCount") == "1" and '"been": {"integerValue": "1"}' in json.dumps(p), p)
-    await a.page.locator("#post-" + anon).evaluate("e => e.scrollIntoView({block: 'start'})")
+    await a.page.locator("#post-" + anon).evaluate("e => e.scrollIntoView({block: 'center'})")
     await a.shot("feed")
 
     step[0] = "3 nearby"
