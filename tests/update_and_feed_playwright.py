@@ -82,7 +82,10 @@ def main():
             js += "if (!localStorage.getItem('aangan.demo.v1')) localStorage.setItem('aangan.demo.v1', %s);" % json.dumps(json.dumps(STORE))
             if saved is not None:
                 js += "if (!localStorage.getItem('momsakhi.feed.v1')) localStorage.setItem('momsakhi.feed.v1', %s);" % json.dumps(json.dumps(saved))
-            if hold:  # Firebase is ready but the first live posts have not arrived
+            if hold == "auth":  # Firebase is ready but has not said who is signed in
+                js += ("document.addEventListener('DOMContentLoaded', () => Backend.ready.then(() => {"
+                       "Backend.onAuth = () => { window.__waiting = true; }; }), {capture: true});")
+            elif hold:  # Firebase is ready but the first live posts have not arrived
                 js += ("document.addEventListener('DOMContentLoaded', () => Backend.ready.then(() => { const real = Backend.listenPosts;"
                        "Backend.listenPosts = (c, cb, e) => { window.__go = () => real(c, cb, e); return () => {}; }; }), {capture: true});")
             ctx.add_init_script(js)
@@ -104,6 +107,18 @@ def main():
         p.evaluate("window.__go()")
         p.wait_for_function("document.querySelector('#screen').innerText.includes('Saved post 2')")
         check("live posts then replace them", "Saved post 1" not in p.inner_text("#screen"))
+        ctx.close()
+
+        ctx = context(saved, hold="auth", docs=live, service_workers="block")
+        p = ctx.new_page()
+        p.goto(base + "#home")
+        p.wait_for_function("window.__waiting === true")
+        p.evaluate("location.hash = '#me'")
+        p.wait_for_timeout(200)
+        p.evaluate("location.hash = '#home'")
+        p.wait_for_timeout(300)
+        t = p.inner_text("#screen")
+        check("saved posts stay up while sign-in is being checked", "Saved post 1" in t and "0 posts" not in t, t[-200:])
         ctx.close()
 
         ctx = context(None, hold=True, docs=live, service_workers="block")
