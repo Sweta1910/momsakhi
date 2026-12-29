@@ -2530,6 +2530,13 @@
   var FEEDBACK_KINDS = [["idea", "Idea"], ["bug", "Bug"], ["unsafe", "Something felt unsafe"], ["other", "Other"]];
   function freshFeedback() { return { text: "", kind: null, contactOk: false, sending: false }; }
   var fbDraft = freshFeedback();
+  // Signed out: nothing she typed but didn't send may show for the next mom on this phone.
+  function dropDrafts() {
+    askDraft = { circle: null, title: "", body: "", anon: null, nudge: null, intent: null, photo: null };
+    replyDraft = { pid: null, text: "", anon: null, nudge: null };
+    fbDraft = freshFeedback();
+    closeSheet(); $("#sheet").innerHTML = "";
+  }
   function feedbackKindLabel(k) { for (var i = 0; i < FEEDBACK_KINDS.length; i++) if (FEEDBACK_KINDS[i][0] === k) return FEEDBACK_KINDS[i][1]; return "Feedback"; }
   function feedbackFoot() {
     return '<div class="feedback-foot"><button class="feedback-link" data-act="feedback" id="feedback-open">💬 Send feedback</button>' +
@@ -4016,7 +4023,7 @@
             // flow below is unchanged (a known uid skips the first render).
             // check, except for a uid we already know is a member (no gate flash).
             var cached = !!(u && store.memberUid === u.uid);
-            if (!u) access = freshAccess();
+            if (!u) { access = freshAccess(); dropDrafts(); }
             if (!u || cached) { syncPosts(); syncReplies(); syncMarks(); syncNearby(); }
             if (!u) {
               try { sessionStorage.removeItem("momsakhi_signing_in"); } catch (_) {}
