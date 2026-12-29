@@ -482,7 +482,7 @@ async def story(browser, base, old_base):
     await refused("7 ... but not a message outside the report", get, MOD, "chats/%s/messages/%s" % (CHAT, late))
     await refused("7 ... nor the whole chat", c.query, MOD, "messages", parent="/chats/" + CHAT)
     await rest(em.write, "owner", "members/" + ASHA, {"code": "TEST"}, ("joinedAt",))
-    seen = await d.page.evaluate("() => new Promise((ok) => Backend.listenMembers((m) => ok(Object.keys(m).join()), (e) => ok(e.code)))")
+    seen = await d.page.evaluate("() => new Promise((ok) => { Backend.listenMembers((m) => Object.keys(m).length && ok(Object.keys(m).join()), (e) => ok(e.code)); setTimeout(() => ok('no members in 10 s'), 10000); })")
     check("7 a moderator's screen loads the member list", seen == ASHA, seen)
     await refused("7 ... an ordinary mom is refused the member list", c.query, CHITRA, "members")
     await refused("7 ... and another mom's member record", get, CHITRA, "members/" + ASHA)
