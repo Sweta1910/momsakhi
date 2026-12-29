@@ -801,11 +801,11 @@ for (const real of [false, true]) {
   A.saveCity('x'.repeat(100)); ok(A.city().length === 40, tag + 'city not capped at 40');
   A.saveCity(''); ok(A.V.meetups().html.includes('city-gate'), tag + 'clearing city must re-gate');
 }
-// Real-mode nearby after opt-in: no fake moms, no sample map.
+// Real-mode nearby: the demo opt-in flag counts for nothing, no fake moms, no sample map.
 {
   const A = boot({ isReal: true }, { onboarded: true, city: 'Kochi', nearbyOn: true });
   const h = A.V.nearby().html;
-  ok(h.includes('No moms nearby in Kochi yet') && !h.includes('map-card') && !h.includes('data-act="say-hi"'), 'real nearby: ' + h);
+  ok(h.includes('Checking') && !h.includes('nearby-toggle') && !h.includes('map-card') && !h.includes('data-act="say-hi"'), 'real nearby: ' + h);
   const d = boot({ isReal: false }, { onboarded: true, city: 'Kochi', nearbyOn: true }).V.nearby().html;
   ok(d.includes('map-card') && d.includes('Sample neighbourhood map (demo data)') && !/MOUNTAIN VIEW|SUNNYVALE/.test(d), 'demo nearby map: ' + d);
 }
@@ -856,7 +856,7 @@ class TestEditNickname(unittest.TestCase):
     def test_save_goes_through_save_profile_with_full_doc(self):
         i = self.app.index("function saveNickname(")
         body = self.app[i:self.app.index("\n  }\n", i)]
-        self.assertIn("B.saveProfile(B.user.uid, profileDoc())", body)
+        self.assertIn("B.saveProfile(B.user.uid, profileDoc(), nearbyEntry())", body)
         self.assertIn("store.profile.nickname = prev", body)  # revert on failure
         self.assertIn('failToast("save your nickname", btn)', body)
 
@@ -1164,7 +1164,7 @@ const h = pv.html;
 ['Who can join', '18 and over', 'What we store', 'Google Firebase', 'What other moms see', 'Anonymous mom',
  'Anonymous posts', 'Not medical advice', 'local emergency number', 'href="#safety"', 'Community rules',
  'No ads, selling or spam', 'medical misinformation', 'Moderators may remove', 'Delete my account',
- 'within 30 days', 'Send feedback', 'never sell your data', 'Changes to these terms', 'Last updated: 12 October 2026'
+ 'within 30 days', 'Send feedback', 'never sell your data', 'Changes to these terms', 'Last updated: 28 December 2026'
 ].forEach(function (s) { ok(h.includes(s), 'missing: ' + s); });
 ok(!h.includes('@'), 'privacy page must not contain any email address');
 ok(!/mailto:/i.test(h), 'privacy page must not contain mailto');
@@ -2017,7 +2017,7 @@ for (const [k, h] of Object.entries(pages)) {
   ok(!h.includes('data-act="say-hi"') && !h.includes('data-act="rsvp"') && !h.includes('chat-send') && !h.includes('map-card'), 'real ' + k + ' has demo controls');
 }
 ok(pages.chats.includes('Messages are coming soon') && pages['chat/' + D.moms[0].id].includes('Messages are coming soon'), 'chats coming soon: ' + pages.chats);
-ok(pages.nearbyOn.includes('coming soon') && pages.nearbyOff.includes('coming soon') && !pages.nearbyOff.includes('nearby-toggle'), 'nearby coming soon');
+ok(pages.nearbyOn === pages.nearbyOff && pages.nearbyOn.includes('Checking') && !pages.nearbyOn.includes('nearby-toggle'), 'nearby shows no switch before the server has answered');
 ok(pages.meetups.includes('coming soon') && !pages.meetups.includes('data-act="soon"'), 'meetups coming soon');
 const home = w.AANGAN.V.home().html;
 D.circles.forEach(c => ok(!home.includes(c.members + ' moms'), 'real home shows fictional member count ' + c.members));

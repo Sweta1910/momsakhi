@@ -57,6 +57,9 @@
     deleteWaitlist: null,
     listenMembers: null,
     listenProfiles: null,
+    listenMyNearby: null,
+    listenNearby: null,
+    setNearby: null,
     // New-post push (2026-11-28): enablePush(uid) asks permission, gets an FCM
     // token, saves users/{uid} {fcmTokens:[token], notifyNewPosts:true};
     // disablePush(uid) deletes the token and sets notifyNewPosts:false.
@@ -188,6 +191,7 @@
           collection = modules[2].collection, addDoc = modules[2].addDoc, deleteDoc = modules[2].deleteDoc,
           getDocs = modules[2].getDocs, writeBatch = modules[2].writeBatch, where = modules[2].where,
           serverTimestamp = modules[2].serverTimestamp, query = modules[2].query,
+          runTransaction = modules[2].runTransaction,
           orderBy = modules[2].orderBy, onSnapshot = modules[2].onSnapshot, limit = modules[2].limit;
 
       // Resolves with the UserCredential (popup). Rejects for every failure.
@@ -233,8 +237,52 @@
         });
       };
 
-      Backend.saveProfile = function(uid, profile) {
-        return setDoc(doc(db, "profiles", uid), plain(profile), { merge: true });
+      // nearby (optional): her new Nearby entry, or null to drop it. If she is in
+      // Nearby, that moves in the SAME transaction as the profile, so other moms never
+      // see an old city or name; if she is not, nothing is created.
+      Backend.saveProfile = function(uid, profile, nearby) {
+        var ref = doc(db, "profiles", uid);
+        if (nearby === undefined) return setDoc(ref, plain(profile), { merge: true });
+        var mine = doc(db, "nearby", uid);
+        return runTransaction(db, function(tx) {
+          return tx.get(mine).then(function(snap) {
+            tx.set(ref, plain(profile), { merge: true });
+            if (!snap.exists()) return;
+            if (nearby) tx.set(mine, nearbyDoc(nearby)); else tx.delete(mine);
+          });
+        });
+      };
+
+      // ---- Nearby (city only). /nearby/{uid} exists ONLY while she is opted in and
+      // holds exactly these keys. Never put anything here that also appears on an
+      // anonymous post (see the /nearby note in firestore.rules).
+      function nearbyDoc(e) {
+        return { nickname: str(e.nickname, "Mom"), city: str(e.city, ""), cityKey: str(e.cityKey, ""), createdAt: serverTimestamp() };
+      }
+      // On (entry) / off (null). A transaction, not setDoc/deleteDoc: it resolves only
+      // when the server has it and fails when offline, instead of queueing silently.
+      Backend.setNearby = function(uid, entry) {
+        var ref = doc(db, "nearby", uid);
+        return runTransaction(db, function(tx) {
+          if (entry) tx.set(ref, nearbyDoc(entry)); else tx.delete(ref);
+          return Promise.resolve();
+        });
+      };
+      // Both listeners skip cache-only snapshots, so "off" and "nobody here" are only
+      // ever said once the server has said so.
+      Backend.listenMyNearby = function(uid, cb, onError) {
+        return onSnapshot(doc(db, "nearby", uid), { includeMetadataChanges: true }, function(snap) {
+          if (!snap.metadata.fromCache) cb(snap.exists() ? snap.data() : null);
+        }, onError);
+      };
+      Backend.listenNearby = function(cityKey, cb, onError) {
+        var q = query(collection(db, "nearby"), where("cityKey", "==", cityKey), limit(200));
+        return onSnapshot(q, { includeMetadataChanges: true }, function(snap) {
+          if (snap.metadata.fromCache) return;
+          var moms = [];
+          snap.forEach(function(d) { var m = d.data(); moms.push({ id: d.id, nickname: m.nickname, city: m.city }); });
+          cb(moms);
+        }, onError);
       };
 
       // Named posts: one addDoc carrying uid. Anonymous posts: ONE batch writes the

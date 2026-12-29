@@ -241,16 +241,25 @@
   function profileDoc() { return Object.assign({}, store.profile, { city: store.city }); }
   // Saves locally always. In real mode it also writes Firestore, but only once
   // she has finished onboarding: a city-only profile doc written mid-onboarding
-  // would make getProfile() treat her as onboarded on the next load.
+  // would make getProfile() treat her as onboarded on the next load. Her Nearby
+  // entry, if any, moves (or goes) in the same write. Resolves false, with the old
+  // city back, if the write failed.
   function saveCity(value, btn) {
+    var prev = store.city;
     store.city = cleanCity(value); save();
     var B = window.Backend;
     if (isRealMode() && B.user && store.onboarded) {
       busy(btn);
-      return B.saveProfile(B.user.uid, { city: store.city }).then(function () {
+      return B.saveProfile(B.user.uid, { city: store.city }, nearbyEntry()).then(function () {
         if (btn) btn.disabled = false;
-      }).catch(failToast("save your city", btn));
+        return true;
+      }).catch(function (e) {
+        store.city = prev; save(); rerender();
+        failToast("save your city", btn)(e);
+        return false;
+      });
     }
+    return Promise.resolve(true);
   }
   // Nickname editing from the Me tab (2026-10-12). Onboarding was the only place
   // to set it, so a mom who typed a placeholder ("test") was stuck with it.
@@ -271,7 +280,7 @@
     var B = window.Backend;
     if (isRealMode() && B.user && store.onboarded) {
       busy(btn);
-      return B.saveProfile(B.user.uid, profileDoc()).then(function () {
+      return B.saveProfile(B.user.uid, profileDoc(), nearbyEntry()).then(function () {
         if (btn) btn.disabled = false;
         return nick;
       }).catch(function (e) {
@@ -761,6 +770,8 @@
       (opts.full ? "" : '<span class="replies-count">' + icon("chat") + count + "</span>") +
       "</div></article>";
   }
+  // Real mode: a block hides HER posts, replies and Nearby entry from you, not yours from her.
+  function blockNote() { return isRealMode() ? "You won't see them here or in Nearby" : "They won't see you or be able to message you"; }
   function emptyState(emoji, title, text) {
     return '<div class="empty-answers"><div class="ea">' + emoji + '</div><b>' + title + '</b><p class="tiny" style="margin-top:4px">' + text + "</p></div>";
   }
@@ -1288,17 +1299,110 @@
       '<button class="btn btn-primary btn-block" data-act="save-city" data-src="gate-city" id="gate-save">Save</button></div></div>' };
   }
 
+  // ---- Nearby, real mode: city only. near.mine mirrors HER /nearby/{uid} doc on the
+  // server (undefined = not known yet, null = not opted in), so the switch never
+  // shows a state the server doesn't have. Not in `store`: nothing about it may
+  // outlive her session on this device.
+  function freshNear() { return { mine: undefined, moms: null, key: null, error: false, busy: false }; }
+  var near = freshNear();
+  // Moms in one city match when this is equal. Ignores capitals, extra spaces, dots
+  // and spacing round commas; spells the country one way; drops "India" (a bare city
+  // means India, see CITY_HINT) and "USA" when a state is there too. It never drops
+  // or guesses a state or any other country: "Birmingham" is not "Birmingham, UK".
+  var COUNTRY_KEYS = { "us": "usa", "united states": "usa", "united states of america": "usa", "united kingdom": "uk", "united arab emirates": "uae" };
+  function cityKey(v) {
+    var s = cleanCity(v).toLowerCase();
+    var parts = s.replace(/\./g, "").split(",").map(function (x) { return x.replace(/\s+/g, " ").trim(); }).filter(Boolean);
+    var n = parts.length - 1;
+    if (n > 0) {
+      parts[n] = COUNTRY_KEYS[parts[n]] || parts[n];
+      if (parts[n] === "india" || (parts[n] === "usa" && n > 1)) parts.pop();
+    }
+    return parts.join(",") || s;
+  }
+  function nearbyEntry() {
+    return hasCity() ? { nickname: cleanNick(store.profile.nickname) || "Mom", city: store.city, cityKey: cityKey(store.city) } : null;
+  }
+  function nearbyChanged() { if (parseHash().name === "nearby") rerender(); }
+  function stopNearbyList() { var B = window.Backend; if (B._unsubNearList) B._unsubNearList(); B._unsubNearList = null; near.key = null; }
+  function nearbyFailed(e) { console.error("MomSakhi: nearby listener failed", e); near.error = true; nearbyChanged(); }
+  // Her entry changed on the server: follow it with the list for that city.
+  function setNearMine(mine) {
+    var B = window.Backend, key = mine ? mine.cityKey : null;
+    var same = near.mine !== undefined && !near.error && JSON.stringify(near.mine) === JSON.stringify(mine);
+    near.mine = mine;
+    if (key !== near.key) {
+      stopNearbyList();
+      near.error = false; near.key = key;
+      if (key) B._unsubNearList = B.listenNearby(key, function (moms) {
+        near.moms = { key: key, list: moms }; near.error = false; nearbyChanged();
+      }, nearbyFailed);
+    }
+    if (!same) nearbyChanged();
+  }
+  // Every auth change starts from nothing, so one mom's state never shows for the
+  // next one. keep = same mom, just fresh listeners.
+  function syncNearby(keep) {
+    var B = window.Backend;
+    if (B._unsubNear) { B._unsubNear(); B._unsubNear = null; }
+    stopNearbyList();
+    if (!keep) near = freshNear();
+    near.error = false;
+    if (!B.user || !B.listenMyNearby || !hasAccess()) return;
+    B._unsubNear = B.listenMyNearby(B.user.uid, setNearMine, nearbyFailed);
+  }
+  // Signing out also takes her out of Nearby: she couldn't turn it off while signed
+  // out. Resolves false if that didn't reach the server (never blocks signing out).
+  function leaveNearby() {
+    var B = window.Backend;
+    if (!B.user || !B.setNearby || near.mine === null) return Promise.resolve(true);
+    return Promise.race([
+      B.setNearby(B.user.uid, null).then(function () { return true; }),
+      new Promise(function (res) { setTimeout(function () { res(false); }, 5000); })
+    ]).catch(function (e) { console.error("MomSakhi: couldn't leave Nearby", e); return false; });
+  }
+  function nearbyLive() {
+    var mine = near.mine;
+    var retry = emptyState("🌿", "Couldn't load Nearby", "Check your connection and try again.") +
+      '<button class="btn btn-ghost btn-sm" data-act="nearby-retry" id="nearby-retry" style="justify-self:center">Try again</button>';
+    var head = '<div class="view"><header class="topbar"><h1>Moms nearby</h1></header>' + cityStrip(mine ? mine.city : "");
+    function toggle(title, sub) {
+      return '<div class="card toggle-row"><div class="grow"><b>' + title + "</b><span>" + sub + "</span></div>" +
+        switchEl(!!mine, "nearby-live", "Show me in Nearby", ' id="nearby-toggle"' + (near.busy ? " disabled" : "")) + "</div>";
+    }
+    if (mine === undefined) {
+      return { tab: "nearby", html: head + '<div class="mom-list">' + (near.error ? retry : '<p class="tiny" style="text-align:center">Checking…</p>') + "</div></div>" };
+    }
+    if (!mine) {
+      return { tab: "nearby", html: head + '<div class="optin" id="nearby-optin" style="min-height:0">' +
+        '<p class="lead">See other moms in your city, and let them see you. You\'re hidden until you turn this on.</p>' +
+        '<div class="optin-list">' +
+        '<div class="row"><span class="oi">' + icon("user") + "</span><div><b>What they see</b>Your nickname and city only: \"" + esc(cleanNick(store.profile.nickname) || "Mom") + " · " + esc(store.city) + '"</div></div>' +
+        '<div class="row"><span class="oi">' + icon("pin") + "</span><div><b>Never your exact location</b>We don't ask your phone where you are.</div></div>" +
+        '<div class="row"><span class="oi">' + icon("shield") + "</span><div><b>Anonymous posts stay anonymous</b>Nearby never shows or links to your posts.</div></div>" +
+        '<div class="row"><span class="oi">' + icon("eyeoff") + "</span><div><b>Off anytime</b>Turning it off deletes your entry.</div></div></div>" +
+        toggle("Show me in Nearby", "Off by default") + "</div></div>" };
+    }
+    var uid = window.Backend.user && window.Backend.user.uid;
+    var moms = near.moms && near.moms.key === mine.cityKey ? near.moms.list.filter(function (m) {
+      return m.id !== uid && store.blocked.indexOf(m.id) < 0 && store.blocked.indexOf(m.nickname) < 0;
+    }).sort(function (a, b) { return String(a.nickname).localeCompare(String(b.nickname)); }) : null;
+    var body = near.error ? retry : !moms ? '<p class="tiny" style="text-align:center">Loading…</p>'
+      : moms.map(function (m) {
+        return '<article class="card mom"><div class="mom-top">' + avatar(m.nickname, "teal", "lg") + '<div class="grow"><b>' + esc(m.nickname) +
+          '</b><span class="loc">' + icon("pin") + "<span>" + esc(m.city) + "</span></span></div></div></article>";
+      }).join("") || emptyState("🌿", "No other moms in " + esc(mine.city) + " yet",
+        "When another mom here turns this on, you'll see her. Moms match when they write the city the same way, so check how yours is written.");
+    return { tab: "nearby", html: head + '<div class="mom-list" id="nearby-list">' +
+      toggle("You're shown in Nearby", 'As "' + esc(mine.nickname) + " · " + esc(mine.city) + '". Turn off to delete your entry.') + body +
+      '<p class="tiny" style="text-align:center">Want to talk? <a class="link" href="#home">Ask in the circles</a></p></div></div>' };
+  }
+
   var nearbyFilter = null;
   V.nearby = function () {
+    // Already visible? Then always show the way to turn it off, city or not.
+    if (isRealMode() && (near.mine || hasCity())) return nearbyLive();
     if (!hasCity()) return cityGate("nearby", "Moms nearby");
-    // Real mode has no nearby-moms backend yet: an honest "coming soon" for her
-    // city -- never the fictional demo moms (data.js), the sample map, a say-hi
-    // button, or an opt-in toggle that would store nothing (2026-10-12).
-    if (isRealMode()) {
-      return { tab: "nearby", html:
-        '<div class="view"><header class="topbar"><h1>Moms nearby</h1></header>' + cityStrip() +
-        '<div class="mom-list" id="nearby-soon">' + emptyState("🌿", "No moms nearby in " + esc(store.city) + " yet", "Nearby moms is coming soon. Until then nothing about where you are is shown to anyone — share and ask in the circles.") + "</div></div>" };
-    }
     if (!store.nearbyOn) {
       return { tab: "nearby", html:
         '<div class="view"><div class="optin">' +
@@ -1346,8 +1450,8 @@
   };
 
   // "📍 Pune · Change" line under the Meetups / Nearby headers.
-  function cityStrip() {
-    return '<p class="city-strip">' + icon("pin") + "<span>" + esc(store.city) + '</span><button class="link" data-act="edit-city" id="change-city">Change</button>' +
+  function cityStrip(shown) {
+    return '<p class="city-strip">' + icon("pin") + "<span>" + esc(shown || store.city) + '</span><button class="link" data-act="edit-city" id="change-city">Change</button>' +
       (isRealMode() ? "" : '<span class="tiny">· sample data (demo)</span>') + "</p>";
   }
 
@@ -1541,7 +1645,7 @@
   // "Send feedback" while signed in, which ties the request to her account uid.
   // NOT LEGAL ADVICE: a plain-language draft for a small beta. Have a lawyer review
   // it (incl. India's DPDP Act and GDPR/US state laws for moms abroad) before launch.
-  var PRIVACY_UPDATED = "12 October 2026";
+  var PRIVACY_UPDATED = "28 December 2026";
   function privacySection(emoji, title, body) {
     return '<section class="settings-group privacy-sec"><h3><span aria-hidden="true">' + emoji + "</span> " + title + '</h3><div class="card privacy-card">' + body + "</div></section>";
   }
@@ -1561,7 +1665,8 @@
         "<p>When you join with an invite code, we also note <b>which code you used and when you joined</b>, so moderators can manage beta invites.</p>" +
         "<p>All of this lives in <b>Google Firebase</b> (Firebase Authentication and Cloud Firestore). A few settings are also kept in your browser on this device.</p>") +
       privacySection("👀", "What other moms see",
-        "<p>Other moms see your <b>nickname</b> (or <b>\u201cAnonymous mom\u201d</b>), your posts, your replies and reaction counts. They <b>never</b> see your email address, and your profile is readable only by you.</p>") +
+        "<p>Other moms see your <b>nickname</b> (or <b>\u201cAnonymous mom\u201d</b>), your posts, your replies and reaction counts. They <b>never</b> see your email address, and your profile is readable only by you.</p>" +
+        "<p>If you turn on <b>Nearby</b>, other moms who turned it on in the same city also see your <b>nickname and city</b>. Never your exact location, and nothing about your posts. It is off unless you turn it on; turning it off, removing your city or signing out deletes that entry.</p>") +
       privacySection("🫶", "Anonymous posts",
         "<p>When you post or reply anonymously, other moms see \u201cAnonymous mom\u201d instead of your name, and the post itself carries no account ID that links it to you.</p>" +
         "<p>We keep a separate, private record of which account wrote it. <b>Only " + name + " moderators can see it</b> \u2014 so they can act if a post is reported \u2014 and it lets you delete your own post. Anything you write in a post is visible to other moms, so leave out details that could identify you.</p>") +
@@ -1575,7 +1680,7 @@
         "<li>Respect privacy: don\u2019t share another person\u2019s photos or personal details.</li></ul>" +
         "<p>Moderators may remove posts or replies that break these rules, and may remove accounts that keep breaking them.</p>") +
       privacySection("🗑️", "Deleting your account and data",
-        "<p>Sign in, tap <b>\u201cSend feedback\u201d</b> and write <b>\u201cDelete my account\u201d</b>. Because you are signed in, we know which account it is. We will delete your account and the data linked to it (profile, posts, replies, reactions and feedback) <b>within 30 days</b>.</p>") +
+        "<p>Sign in, tap <b>\u201cSend feedback\u201d</b> and write <b>\u201cDelete my account\u201d</b>. Because you are signed in, we know which account it is. We will delete your account and the data linked to it (profile, Nearby entry, posts, replies, reactions and feedback) <b>within 30 days</b>.</p>") +
       privacySection("🚫", "No ads, no selling",
         "<p>We don\u2019t show ads and we never sell your data.</p>") +
       privacySection("📝", "Changes to these terms",
@@ -2034,7 +2139,7 @@
     // opts: {title, subject, author, postId, momId}
     var items = '<button class="sheet-item" data-act="report-start" data-label="' + esc(opts.subject) + '">' + icon("flag") + "<span>Report " + esc(opts.subject) + "<small>Unkind, unsafe, spam or not from a mom</small></span></button>";
     if (opts.postId) items += '<button class="sheet-item" data-act="hide-post" data-id="' + opts.postId + '">' + icon("eyeoff") + "<span>Hide this post<small>You won't see it again</small></span></button>";
-    if (opts.author || opts.momId) items += '<button class="sheet-item danger" data-act="block" data-who="' + esc(opts.momId || opts.author) + '" data-name="' + esc(opts.name || opts.author) + '">' + icon("block") + "<span>Block " + esc(opts.name || opts.author) + "<small>They won't see you or be able to message you</small></span></button>";
+    if (opts.author || opts.momId) items += '<button class="sheet-item danger" data-act="block" data-who="' + esc(opts.momId || opts.author) + '" data-name="' + esc(opts.name || opts.author) + '">' + icon("block") + "<span>Block " + esc(opts.name || opts.author) + "<small>" + blockNote() + "</small></span></button>";
     items += '<button class="sheet-item" data-act="sheet-close">' + icon("close") + "<span>Cancel</span></button>";
     openSheet("<h3>" + esc(opts.title) + '</h3><p class="muted">Reports are anonymous. Our moderators review every one within 24 hours.</p><div class="sheet-list">' + items + "</div>");
   }
@@ -2156,7 +2261,7 @@
       if (B.user !== u) return;
       access.busy = false; access.status = "member"; access.error = "";
       store.memberUid = u.uid; save(); clearPendingInvite();
-      syncPosts(); syncReplies(); syncMarks();
+      syncPosts(); syncReplies(); syncMarks(); syncNearby();
       toast("You\u2019re in! Welcome to " + BRAND.name + " \ud83d\udc9b");
       return routeByProfile(u);
     }).catch(function (e) {
@@ -2429,9 +2534,12 @@
         var src = $("#" + el.getAttribute("data-src"));
         var val = cleanCity(src ? src.value : "");
         if (!val) { if (src) src.focus(); toast("Type your city first"); break; }
-        saveCity(val, el); closeSheet(); rerender(); toast("City saved · " + val); break;
+        saveCity(val, el).then(function (ok) { if (ok) toast("City saved · " + val); });
+        closeSheet(); rerender(); break;
       }
-      case "clear-city": saveCity("", el); closeSheet(); rerender(); toast("City removed · meetups are off until you add one"); break;
+      case "clear-city": 
+        saveCity("", el).then(function (ok) { if (ok) toast("City removed · meetups are off until you add one"); });
+        closeSheet(); rerender(); break;
       case "edit-city":
         openSheet("<h3>Your city</h3><p class=\"muted\">Optional. Only meetups and Nearby moms use it.</p>" + cityField("sheet-city", "City") +
           '<div class="sheet-list"><button class="btn btn-primary btn-block" data-act="save-city" data-src="sheet-city" id="sheet-city-save">Save</button>' +
@@ -2443,7 +2551,7 @@
       // "nick") so typing doesn't touch the store -- Cancel leaves her name as is.
       case "edit-nick": {
         var cur = store.profile.nickname || "";
-        openSheet("<h3>Your nickname</h3><p class=\"muted\">Shown on posts and replies you don't make anonymously. Posts you've already shared keep the name they were posted with.</p>" +
+        openSheet("<h3>Your nickname</h3><p class=\"muted\">Shown on posts and replies you don't make anonymously, and in Nearby if you turn it on. Posts you've already shared keep the name they were posted with.</p>" +
           '<div class="field"><label for="sheet-nick">Nickname</label>' +
           '<input class="input" id="sheet-nick" maxlength="' + NICK_MAX + '" value="' + esc(cur) + '" autocomplete="off" enterkeyhint="done" data-input="nick-edit"></div>' +
           '<div class="sheet-list"><button class="btn btn-primary btn-block" data-act="save-nick" id="sheet-nick-save"' + (cur.trim() ? "" : " disabled") + ">Save</button>" +
@@ -2680,7 +2788,7 @@
         if (!isMine) {
           items += '<button class="sheet-item" data-act="report-start" data-label="this post">' + icon("flag") + "<span>Report this post<small>Unkind, unsafe, spam or not from a mom</small></span></button>";
           items += '<button class="sheet-item" data-act="hide-post" data-id="' + id + '">' + icon("eyeoff") + "<span>Hide this post<small>You won't see it again</small></span></button>";
-          if (pp.author) items += '<button class="sheet-item danger" data-act="block" data-who="' + esc(pp.author) + '" data-name="' + esc(pp.author) + '">' + icon("block") + "<span>Block " + esc(pp.author) + "<small>They won't see you or be able to message you</small></span></button>";
+          if (pp.author) items += '<button class="sheet-item danger" data-act="block" data-who="' + esc(pp.author) + '" data-name="' + esc(pp.author) + '">' + icon("block") + "<span>Block " + esc(pp.author) + "<small>" + blockNote() + "</small></span></button>";
         }
         items += '<button class="sheet-item" data-act="sheet-close">' + icon("close") + "<span>Cancel</span></button>";
         openSheet("<h3>More options</h3><div class=\"sheet-list\">" + items + "</div>");
@@ -2742,7 +2850,7 @@
         }
         if (!isMine) {
           items += '<button class="sheet-item" data-act="report-start" data-label="this reply">' + icon("flag") + "<span>Report this reply<small>Unkind, unsafe, spam or not from a mom</small></span></button>";
-          if (au) items += '<button class="sheet-item danger" data-act="block" data-who="' + esc(au) + '" data-name="' + esc(au) + '">' + icon("block") + "<span>Block " + esc(au) + "<small>They won't see you or be able to message you</small></span></button>";
+          if (au) items += '<button class="sheet-item danger" data-act="block" data-who="' + esc(au) + '" data-name="' + esc(au) + '">' + icon("block") + "<span>Block " + esc(au) + "<small>" + blockNote() + "</small></span></button>";
         }
         items += '<button class="sheet-item" data-act="sheet-close">' + icon("close") + "<span>Cancel</span></button>";
         openSheet("<h3>More options</h3><div class=\"sheet-list\">" + items + "</div>");
@@ -2910,9 +3018,10 @@
       }
       case "sign-out":
         if (window.Backend && window.Backend.isReal) {
-           window.Backend.signOut().then(function() {
+           var left = true;
+           leaveNearby().then(function (ok) { left = ok; return window.Backend.signOut(); }).then(function() {
              localStorage.removeItem(STORE_KEY); store = freshStore();
-             go("#welcome"); toast("Signed out");
+             go("#welcome"); toast(left ? "Signed out" : "Signed out, but you're still in Nearby");
            }).catch(failToast("sign you out", null));
         }
         break;
@@ -2925,7 +3034,7 @@
       case "blocked-list": {
         var bl = store.blocked.map(function (b) { var bm = mom(b); var n2 = bm ? bm.nickname : b;
           return '<button class="sheet-item" data-act="unblock" data-who="' + esc(b) + '">' + avatar(n2, bm ? bm.hue : "plum", "sm") + "<span>" + esc(n2) + "<small>Tap to unblock</small></span></button>"; }).join("");
-        openSheet('<h3>Blocked moms</h3><p class="muted">Blocked moms can\'t see you, message you, or reply to you.</p><div class="sheet-list">' + (bl || '<p class="tiny" style="padding:10px 4px">No one blocked. 🌿</p>') + '<button class="sheet-item" data-act="sheet-close">' + icon("close") + "<span>Close</span></button></div>");
+        openSheet('<h3>Blocked moms</h3><p class="muted">' + (isRealMode() ? "You won\'t see their posts, replies or Nearby entry. They can still see yours." : "Blocked moms can\'t see you, message you, or reply to you.") + '</p><div class="sheet-list">' + (bl || '<p class="tiny" style="padding:10px 4px">No one blocked. 🌿</p>') + '<button class="sheet-item" data-act="sheet-close">' + icon("close") + "<span>Close</span></button></div>");
         break;
       }
       case "unblock": store.blocked.splice(store.blocked.indexOf(el.getAttribute("data-who")), 1); save(); closeSheet(); rerender(); toast("Unblocked"); break;
@@ -2934,6 +3043,22 @@
           ["💛 Assume every mom is doing her best.", "🙅🏽‍♀️ No shaming — feeding, sleep, work, culture or choices.", "🔒 What's shared here stays here.", "🩺 Advice isn't a diagnosis. Experts are badged.", "🚩 Report anything that feels off. We act within 24h."].map(function (g) { return '<div class="card" style="padding:12px 14px">' + g + "</div>"; }).join("") +
           '<button class="btn btn-primary btn-block" data-act="sheet-close" style="margin-top:6px">I promise</button></div>');
         break;
+      case "nearby-retry": syncNearby(true); rerender(); break;
+      case "nearby-live": {
+        var nb = window.Backend, now = near, on = !near.mine, entry = nearbyEntry();
+        if (!nb.user || near.busy || (on && !entry)) break;
+        near.busy = true; busy(el);
+        nb.setNearby(nb.user.uid, on ? entry : null).then(function () {
+          if (near !== now) return;  // signed out or switched account meanwhile
+          near.busy = false; setNearMine(on ? entry : null); nearbyChanged();
+          toast(on ? "You're shown in Nearby" : "You're out of Nearby · entry deleted");
+        }).catch(function (e) {
+          if (near !== now) return;
+          near.busy = false; rerender();
+          failToast(on ? "turn on Nearby" : "turn off Nearby", null)(e);
+        });
+        break;
+      }
       case "nearby-on": store.nearbyOn = true; save(); render(); toast("You're visible at neighbourhood level only"); break;
       case "nearby-toggle": store.nearbyOn = !store.nearbyOn; save(); el.setAttribute("aria-checked", store.nearbyOn); toast(store.nearbyOn ? "Visible to nearby moms (neighbourhood only)" : "You're hidden from Nearby"); break;
       case "hood": nearbyFilter = nearbyFilter === id ? null : id; rerender(); break;
@@ -3192,7 +3317,7 @@
     hiddenAt = 0;
     var B = window.Backend;
     if (B && B.isReal && B.user && (away >= 3000 || (e && e.persisted))) {
-      syncPosts(true);
+      syncPosts(true); syncNearby(true);
       if (parseHash().name === "q") syncReplies();
       return;
     }
@@ -3204,6 +3329,7 @@
     if (live.postsDead) syncPosts();
     if (live.repliesDead) syncReplies();
     if (live.marksDead) syncMarks();
+    if (near.error) syncNearby(true);
   }
   // Snapshot "shape" minus reaction counts: equal before/after means only
   // reactions moved, so patchReactions() is enough and nothing re-renders.
@@ -3424,6 +3550,7 @@
               syncPosts();
               syncReplies();
               syncMarks();
+              syncNearby();
               handler(u);
               return;
             }
@@ -3434,7 +3561,7 @@
             // check, except for a uid we already know is a member (no gate flash).
             var cached = !!(u && store.memberUid === u.uid);
             if (!u) access = freshAccess();
-            if (!u || cached) { syncPosts(); syncReplies(); syncMarks(); }
+            if (!u || cached) { syncPosts(); syncReplies(); syncMarks(); syncNearby(); }
             if (!u) {
               try { sessionStorage.removeItem("momsakhi_signing_in"); } catch (_) {}
               render();
@@ -3449,8 +3576,8 @@
             }
             accessFor(u).then(function (ok) {
               if (window.Backend.user !== u) return;
-              if (!ok) { syncPosts(); syncReplies(); syncMarks(); render(); autoRedeem(); return; }
-              if (!cached) { syncPosts(); syncReplies(); syncMarks(); }
+              if (!ok) { syncPosts(); syncReplies(); syncMarks(); syncNearby(); render(); autoRedeem(); return; }
+              if (!cached) { syncPosts(); syncReplies(); syncMarks(); syncNearby(); }
               window.Backend.getProfile(u.uid).then(function(p) {
                 if (p) {
                   applyProfile(p);
@@ -3502,7 +3629,7 @@
 
 // Exposed for tests/screenshot tooling only.
   window.AANGAN = { kindnessScan: kindnessScan, softenText: softenText, reset: function () { localStorage.removeItem(STORE_KEY); },
-    syncModerator: syncModerator, V: V, postType: postType, isRealMode: isRealMode, cleanCity: cleanCity, saveCity: saveCity,
+    syncModerator: syncModerator, V: V, postType: postType, isRealMode: isRealMode, cleanCity: cleanCity, cityKey: cityKey, saveCity: saveCity,
     cleanNick: cleanNick, saveNickname: saveNickname, nickname: function () { return store.profile.nickname; },
     inAppBrowser: inAppBrowser, isWebviewAuthError: isWebviewAuthError, appLink: appLink, chromeIntentUrl: chromeIntentUrl,
     showSignInBlocked: showSignInBlocked, signInFailMessage: signInFailMessage, handleSignInError: handleSignInError,

@@ -185,6 +185,29 @@ service cloud.firestore {
       allow write: if request.auth != null && request.auth.uid == uid && isMember();
     }
 
+    // ---- Nearby, city only (2026-12-28). /nearby/{uid} exists only while a mom is
+    // opted in: her nickname, her city as typed and its normalised key. No posts, no
+    // stages, no location. The doc id is her uid, which other moms can already see on
+    // her NAMED posts; anonymous posts carry no uid and /postAuthors is closed to
+    // other moms, so an entry can't be tied to anything she posted anonymously.
+    // Reads: her own entry, or (while she is opted in herself) entries of her city.
+    function myNearby() { return /databases/$(database)/documents/nearby/$(request.auth.uid); }
+    match /nearby/{uid} {
+      allow read: if isMember() && (request.auth.uid == uid ||
+                  (exists(myNearby()) && resource.data.cityKey == get(myNearby()).data.cityKey));
+      allow create, update: if isMember() && request.auth.uid == uid &&
+                            request.resource.data.keys().hasOnly(['nickname', 'city', 'cityKey', 'createdAt']) &&
+                            request.resource.data.keys().hasAll(['nickname', 'city', 'cityKey', 'createdAt']) &&
+                            request.resource.data.nickname is string &&
+                            request.resource.data.nickname.size() >= 1 && request.resource.data.nickname.size() <= 20 &&
+                            request.resource.data.city is string &&
+                            request.resource.data.city.size() >= 1 && request.resource.data.city.size() <= 40 &&
+                            request.resource.data.cityKey is string &&
+                            request.resource.data.cityKey.size() >= 1 && request.resource.data.cityKey.size() <= 80 &&
+                            request.resource.data.createdAt == request.time;
+      allow delete: if isMember() && request.auth.uid == uid;
+    }
+
     // A mom's own reaction markers: only she can read them (so her pressed state is
     // right on every device) and only she can add/remove them -- never edit one.
     match /userReactions/{uid}/marks/{markId} {

@@ -10,10 +10,10 @@ export function getAuth() { return { currentUser: S.user }; }
 export function connectAuthEmulator() {}
 export function connectFirestoreEmulator() {}
 export function getRedirectResult() { return Promise.resolve(null); }
-export function onAuthStateChanged(a, cb) { setTimeout(() => cb(S.user), 0); return () => {}; }
+export function onAuthStateChanged(a, cb) { S.authCbs = (S.authCbs || []).concat([cb]); setTimeout(() => cb(S.user), 0); return () => {}; }
 export function signInWithPopup() { return Promise.reject(new Error("no popups in tests")); }
 export function signInWithRedirect() { return Promise.reject(new Error("no redirect in tests")); }
-export function signOut() { S.user = null; return Promise.resolve(); }
+export function signOut() { S.user = null; (S.authCbs || []).forEach((f) => f(null)); return Promise.resolve(); }
 export class GoogleAuthProvider { setCustomParameters() {} }
 export function getFirestore() { return {}; }
 export function initializeFirestore() { return {}; }
@@ -31,14 +31,14 @@ export function arrayRemove(...v) { return { __remove: v }; }
 export const Timestamp = { fromMillis: (ms) => ({ toMillis: () => ms }) };
 function snapOf(path) {
   const data = S.docs[path];
-  return { id: path.split("/").pop(), ref: doc(null, path), exists: () => data !== undefined, data: () => data && Object.assign({}, data) };
+  return { metadata: { fromCache: false }, id: path.split("/").pop(), ref: doc(null, path), exists: () => data !== undefined, data: () => data && Object.assign({}, data) };
 }
 function colSnap(q) {
   const pre = q.path + "/", n = q.path.split("/").length + 1;
   let paths = Object.keys(S.docs).filter((k) => k.startsWith(pre) && k.split("/").length === n);
   (q.cons || []).forEach((c) => { if (c.where) paths = paths.filter((k) => S.docs[k][c.where[0]] === c.where[2]); });
   const docs = paths.map(snapOf);
-  return { docs, size: docs.length, forEach: (f) => docs.forEach(f) };
+  return { metadata: { fromCache: false }, docs, size: docs.length, forEach: (f) => docs.forEach(f) };
 }
 function fire() { S.listeners.forEach((l) => l()); }
 function apply(path, data, merge) {
@@ -69,7 +69,14 @@ export function writeBatch() {
   };
   return b;
 }
-export function onSnapshot(r, cb) {
+// S.failWrites = "<code>" makes transactions fail the way a denied/offline one does.
+export function runTransaction(db, fn) {
+  if (S.failWrites) return Promise.reject(Object.assign(new Error(S.failWrites), { code: S.failWrites }));
+  const b = writeBatch(), tx = { get: (r) => getDoc(r), set: (r, d, o) => { b.set(r, d, o); return tx; }, delete: (r) => { b.delete(r); return tx; } };
+  return Promise.resolve(fn(tx)).then((v) => b.commit().then(() => v));
+}
+export function onSnapshot(r, opts, cb) {
+  if (typeof opts === "function") cb = opts;
   const l = () => cb(r.kind === "doc" ? snapOf(r.path) : colSnap(r));
   S.listeners.push(l); setTimeout(l, 0);
   return () => { S.listeners = S.listeners.filter((x) => x !== l); };

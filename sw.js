@@ -17,7 +17,7 @@
  * the new worker; skipWaiting + clients.claim make it take over immediately
  * and old shell caches are deleted on activate.
  */
-var VERSION = "6a00009";
+var VERSION = "6a00010";
 var CACHE = "momsakhi-shell-" + VERSION;
 var SHELL = [
   "./",
