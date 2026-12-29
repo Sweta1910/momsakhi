@@ -1385,9 +1385,7 @@
         '<div class="optin-list">' +
         '<div class="row"><span class="oi">' + icon("user") + "</span><div><b>What they see</b>Your nickname and city only: \"" + esc(cleanNick(store.profile.nickname) || "Mom") + " · " + esc(store.city) + '"</div></div>' +
         '<div class="row"><span class="oi">' + icon("pin") + "</span><div><b>Never your exact location</b>We don't ask your phone where you are.</div></div>" +
-        '<div class="row"><span class="oi">' + icon("shield") + "</span><div><b>Anonymous posts stay anonymous</b>Nearby never shows or links to your posts.</div></div>" +
-        '<div class="row"><span class="oi">' + icon("eyeoff") + "</span><div><b>Off anytime</b>Turning it off deletes your entry.</div></div>" +
-        '<div class="row"><span class="oi">' + icon("hand") + "</span><div><b>Mutual hellos</b>Moms you see can say hi. Private chat opens only when you both do.</div></div></div>" +
+        '<div class="row"><span class="oi">' + icon("eyeoff") + "</span><div><b>Off anytime</b>Turning it off deletes your entry.</div></div></div>" +
         toggle("Show me in Nearby", "Off by default") + "</div></div>" };
     }
     var uid = window.Backend.user && window.Backend.user.uid;
