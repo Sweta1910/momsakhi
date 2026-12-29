@@ -457,6 +457,7 @@
     } else viaReader();
   }
   function openCreateMeetupSheet() {
+    if (liveOrLoading()) { if (myUid() && hasCity()) openHostSheet(); else toast("Still connecting — try again in a moment"); return; }
     var circleOptions = (D.circles || []).map(function (c) {
       return '<option value="' + c.id + '">' + c.emoji + " " + esc(c.name) + '</option>';
     }).join("");
@@ -928,7 +929,7 @@
       '<div class="promise">' +
       promiseRow("🤍", "var(--plum-soft)", "A space for moms", "A moderated community — please keep it kind") +
       promiseRow("🫶", "var(--peach)", "Anonymous when you need it", "Other moms see \u201cAnonymous mom\u201d instead of your name") +
-      promiseRow("📍", "var(--teal-soft)", "Moms near you", isRealMode() ? "Meetups in your city · coming soon" : "Meetups in your city · add it whenever you like") +
+      promiseRow("📍", "var(--teal-soft)", "Moms near you", isRealMode() ? "Meetups in your city · hosted by moms" : "Meetups in your city · add it whenever you like") +
       "</div></div>" };
   };
   // Signed-out mom who arrived via an invite link: tell her the code is waiting.
@@ -1352,16 +1353,210 @@
   }
 
   var meetupsSeg = "all";
+  // ------------------------------------------------- live meetups (real mode)
+  // 2026-12-28. Everything between here and V.meetups is real mode only and never
+  // touches data.js people or events. Two listeners per city: /meetups and
+  // /meetupRsvps. The count is simply the number of RSVP docs, so there is no
+  // counter to drift or forge. Moms see a nickname, never a link to anonymous posts.
+  var MEET_MAX_DAYS = 365;
+  var meet = { key: null, list: null, rsvps: null, unsubs: [], failed: false, saving: {} };
+  function cityKey(c) { return cleanCity(c).toLowerCase().replace(/\s*,\s*/g, ", "); }
+  function meetMs(t) { return t && typeof t.toMillis === "function" ? t.toMillis() : (typeof t === "number" ? t : 0); }
+  function myUid() { var B = window.Backend; return (B && B.user && B.user.uid) || ""; }
+  function stopMeetups() {
+    meet.unsubs.forEach(function (f) { f(); });
+    meet = { key: null, list: null, rsvps: null, unsubs: [], failed: false, saving: {} };
+  }
+  // Called on render: (re)subscribes only when the mom or her city changed.
+  function watchMeetups() {
+    var B = window.Backend, uid = myUid();
+    if (!isRealMode() || !uid || !hasCity() || !B.listenMeetups) return;
+    var ck = cityKey(store.city), key = uid + "|" + ck;
+    if (meet.key === key) return;
+    stopMeetups();
+    var mine = meet; mine.key = key;
+    var got = function (field) { return function (items) {
+      if (meet !== mine) return;
+      mine[field] = items;
+      var n = parseHash().name; if (mine.list && mine.rsvps && (n === "meetups" || n === "meetup")) rerender();
+    }; };
+    var fail = function (e) {
+      if (meet !== mine || mine.failed) return;
+      mine.failed = true; failToast("load meetups", null)(e);
+      var n = parseHash().name; if (n === "meetups" || n === "meetup") rerender();
+    };
+    mine.unsubs = [B.listenMeetups(ck, got("list"), fail), B.listenRsvps(ck, got("rsvps"), fail)];
+  }
+  function meetById(id) { return (meet.list || []).filter(function (m) { return m.id === id && !meetHidden(m); })[0] || null; }
+  function meetHidden(m) { return m.uid !== myUid() && store.blocked.indexOf(m.host) >= 0; }
+  function meetRsvps(id) { return (meet.rsvps || []).filter(function (r) { return r.meetup === id; }).sort(function (a, b) { return meetMs(a.createdAt) - meetMs(b.createdAt); }); }
+  function meetGoing(id) { return meetRsvps(id).some(function (r) { return r.uid === myUid(); }); }
+  // Upcoming in her city, soonest first. A cancelled one stays only for its host
+  // and the moms who said they were going, so they find out.
+  function liveMeetups() {
+    var now = Date.now(), ck = cityKey(store.city);
+    return (meet.list || []).filter(function (m) {
+      return cityKey(m.city) === ck && meetMs(m.startsAt) > now && !meetHidden(m) &&
+        (!m.cancelled || m.uid === myUid() || meetGoing(m.id));
+    }).sort(function (a, b) { return meetMs(a.startsAt) - meetMs(b.startsAt); });
+  }
+  // startsAt is an absolute moment; it is always shown on the clock of the meetup's
+  // own time zone (the host's), with the zone named when this phone's clock differs.
+  function meetWhen(m) {
+    var d = new Date(meetMs(m.startsAt));
+    var f = function (o, tz) { if (tz) o.timeZone = tz; return new Intl.DateTimeFormat("en-US", o).format(d); };
+    var tz = m.tz, stamp = function (z) { return f({ year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "2-digit" }, z); };
+    try { stamp(tz); } catch (e) { tz = undefined; }
+    var t = { hour: "numeric", minute: "2-digit" };
+    if (tz && stamp(tz) !== stamp()) t.timeZoneName = "short";
+    return { month: f({ month: "short" }, tz).toUpperCase(), date: f({ day: "numeric" }, tz), day: f({ weekday: "short" }, tz).toUpperCase(),
+      time: f(t, tz), full: f({ weekday: "long", month: "long", day: "numeric", year: "numeric" }, tz) };
+  }
+  function meetTile(w) { return '<div class="date-tile"><div class="m">' + esc(w.month) + '</div><div class="d">' + esc(w.date) + '</div><div class="w">' + esc(w.day) + "</div></div>"; }
+  function meetButton(m, going, block) {
+    var cls = 'class="btn ' + (block ? "btn-block " : "btn-sm ");
+    if (meet.saving[m.id]) return "<button " + cls + 'btn-ghost" disabled>Saving…</button>';
+    if (m.uid === myUid()) return block ? "<button " + cls + 'btn-danger" data-act="meet-cancel" data-id="' + esc(m.id) + '" id="meet-cancel">Cancel this meetup</button>' : '<span class="tag marigold">You\'re hosting</span>';
+    return "<button " + cls + (going ? "btn-ghost" : "btn-primary") + '" data-act="' + (going ? "meet-leave" : "meet-rsvp") + '" data-id="' + esc(m.id) + '" aria-pressed="' + going + '" id="meet-rsvp-' + esc(m.id) + '">' +
+      (going ? icon("check") + (block ? "Going · tap to cancel" : "Going") : "RSVP") + "</button>";
+  }
+  // Loading / failed / not signed in: null once there is real data to show.
+  function meetNotReady() {
+    if (meet.failed) return emptyState("🌧️", "Couldn't load meetups", "Check your connection and try again.") +
+      '<button class="btn btn-ghost btn-block" data-act="meet-retry" id="meet-retry">Try again</button>';
+    return meet.list && meet.rsvps ? null : emptyState("🗓️", "Loading meetups in " + esc(store.city) + "…", "One moment.");
+  }
+  function liveMeetupsView() {
+    watchMeetups();
+    var wait = meetNotReady(), all = wait ? [] : liveMeetups();
+    var mine = all.filter(function (m) { return meetGoing(m.id); });
+    var goingTab = meetupsSeg === "going";
+    var cards = (goingTab ? mine : all).map(function (m) {
+      var w = meetWhen(m), going = meetGoing(m.id), n = meetRsvps(m.id).length;
+      return '<article class="card event clickable" data-href="#meetup/' + esc(m.id) + '" id="event-' + esc(m.id) + '">' + meetTile(w) +
+        '<div class="grow"><h3>' + esc(m.title) + "</h3>" +
+        (m.cancelled ? '<p class="desc" style="color:var(--danger)"><b>Cancelled' + (m.uid === myUid() ? "" : " by the host") + "</b></p>" : "") +
+        '<div class="meta"><span>' + icon("clock") + esc(w.time) + "</span><span>" + icon("pin") + esc(m.place) + "</span></div>" +
+        '<div class="chips" style="margin-top:8px"><span class="tag teal">Hosted by ' + esc(m.host) + "</span></div>" +
+        '<div class="event-foot"><span class="going">' + n + " going</span>" + (m.cancelled ? "" : meetButton(m, going, false)) + "</div></div></article>";
+    }).join("");
+    var empty = goingTab ? emptyState("🗓️", "Nothing yet", "Meetups you RSVP to show up here.")
+      : emptyState("🗓️", "No meetups in " + esc(store.city) + " yet", "Be the first: pick a park or a café and a time.");
+    var seg = function (v, label) { return '<button data-act="seg" data-v="' + v + '" aria-pressed="' + ((v === "going") === goingTab) + '">' + label + "</button>"; };
+    return { tab: "meetups", html:
+      '<div class="view"><header class="topbar"><h1>Meetups</h1></header>' + (isRealMode() ? cityStrip() : "") +
+      '<p class="muted" style="padding:0 18px 14px;margin-top:-6px;font-size:14px">Small, mom-hosted, in public places in ' + esc(store.city) + ".</p>" +
+      (wait ? "" : '<div class="seg">' + seg("all", "Upcoming") + seg("going", "Going (" + mine.length + ")") + "</div>") +
+      '<div class="events" id="meetups-live">' + (wait || cards || empty) + "</div>" +
+      '<div class="card host-cta"><span style="font-size:28px">🪔</span><div class="grow"><b>Host a meetup</b><span>Stroller walk, chai morning, toy swap — you pick.</span></div><button class="btn btn-ghost btn-sm" data-act="create-meetup" id="host-meetup-btn">Start</button></div></div>' };
+  }
+  function liveMeetupView(id) {
+    watchMeetups();
+    var m = meetById(id), wait = meetNotReady(), mineToo = m && m.uid === myUid();
+    var bar = '<div class="view"><div class="backbar"><button class="icon-btn" data-act="back" aria-label="Back">' + icon("back") + '</button><span class="title" style="flex:1">Meetup details</span>' +
+      (m && !mineToo ? '<button class="icon-btn" data-act="meet-menu" data-id="' + esc(m.id) + '" id="meet-menu" aria-label="Report or block">' + icon("more") + "</button>" : "") + "</div>";
+    if (wait || !m) return { tab: "meetups", html: bar + (wait || emptyState("🗓️", "This meetup isn't here", "It may have been removed.") +
+      '<a class="btn btn-ghost btn-block" href="#meetups">See meetups</a>') + "</div>" };
+    var w = meetWhen(m), going = meetGoing(id), rs = meetRsvps(id), past = meetMs(m.startsAt) <= Date.now();
+    var shown = rs.filter(function (r) { return r.uid === myUid() || store.blocked.indexOf(r.name) < 0; }), hiddenN = rs.length - shown.length;
+    var row = "display:flex;align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid var(--line)";
+    var foot = m.cancelled ? '<p id="meet-cancelled" style="padding:12px;border-radius:12px;background:var(--peach)"><b>This meetup is cancelled.</b> ' + (mineToo ? "Moms who said they were going see this." : "The host called it off, so please don't go.") + "</p>"
+      : past ? '<p class="muted" id="meet-past">This meetup has already started.</p>'
+      : meetButton(m, going, true) + (mineToo ? "" : '<p class="tiny" style="margin-top:8px">Signed-in moms can see the nicknames of who is going.</p>');
+    return { tab: "meetups", html: bar + '<div style="padding:0 16px 24px"><article class="card" style="padding:18px;margin-bottom:14px">' +
+      '<div style="display:flex;gap:14px;align-items:flex-start">' + meetTile(w) + '<h2 style="flex:1;min-width:0;overflow-wrap:anywhere;font-size:20px;font-family:var(--font-display)">' + esc(m.title) + "</h2></div>" +
+      '<div class="event" style="display:block;padding:12px;margin:16px 0;background:var(--teal-soft);border-radius:10px"><div class="meta" style="font-size:14px;gap:8px;margin:0"><span>' + icon("clock") + esc(w.full + " · " + w.time) + "</span><span>" + icon("pin") + esc(m.place) + "</span></div></div>" +
+      (m.desc ? '<h3 style="font-size:15px;margin-bottom:6px">About this meetup</h3><p style="font-size:14px;line-height:1.55;white-space:pre-line;overflow-wrap:anywhere">' + esc(m.desc) + "</p>" : "") +
+      '<div style="display:flex;align-items:center;gap:12px;padding:12px;border:1px solid var(--line);border-radius:12px;margin:16px 0">' + avatar(m.host, "teal") + '<div><span class="tiny muted">Host</span><div style="font-weight:700">' + esc(m.host) + (mineToo ? " (you)" : "") + "</div></div></div>" +
+      foot + "</article>" +
+      '<div class="card" style="padding:16px"><h3 style="font-size:16px;margin:0 0 6px" id="meet-count">Going (' + rs.length + ')</h3><div class="attendee-list">' +
+      (shown.map(function (r) { return '<div style="' + row + '">' + avatar(r.name, "teal", "sm") + "<b>" + esc(r.name) + "</b>" + (r.uid === myUid() ? ' <span class="tag teal">You</span>' : "") + "</div>"; }).join("") ||
+        (hiddenN ? "" : '<p class="muted" style="font-size:14px">No RSVPs yet.</p>')) +
+      (hiddenN ? '<p class="tiny" style="margin-top:8px">+ ' + hiddenN + " you blocked</p>" : "") + "</div></div>" +
+      (modState.isMod ? '<button class="btn btn-danger btn-block" style="margin-top:14px" data-act="mod-meet-remove" data-id="' + esc(m.id) + '" id="meet-mod-remove">Remove meetup (moderator)</button>' : "") +
+      '<p class="tiny" style="margin-top:14px">Meet in a public place, and tell someone at home where you are going.</p></div></div>' };
+  }
+  function ymd(d) { return d.getFullYear() + "-" + ("0" + (d.getMonth() + 1)).slice(-2) + "-" + ("0" + d.getDate()).slice(-2); }
+  function openHostSheet() {
+    var tz = ""; try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone || ""; } catch (e) { /* old browser */ }
+    var now = new Date(), last = new Date(now.getTime() + (MEET_MAX_DAYS - 1) * 864e5);
+    openSheet('<h3>Host a meetup</h3><p class="muted">In ' + esc(store.city) + '. Small and casual is perfect.</p><div style="display:grid;gap:12px;margin-top:12px;text-align:left" id="meet-form">' +
+      '<div class="field"><label for="meet-title">Title</label><input class="input" id="meet-title" placeholder="e.g. Chai &amp; stroller walk" maxlength="80"></div>' +
+      '<div><div style="display:grid;grid-template-columns:1fr 1fr;gap:10px"><div class="field" style="min-width:0"><label for="meet-date">Date</label><input type="date" class="input" id="meet-date" min="' + ymd(now) + '" max="' + ymd(last) + '"></div>' +
+      '<div class="field" style="min-width:0"><label for="meet-time">Start time</label><input type="time" class="input" id="meet-time"></div></div>' + (tz ? '<p class="tiny" style="margin-top:4px">Your phone\'s time zone: ' + esc(tz.replace(/_/g, " ")) + "</p>" : "") + "</div>" +
+      '<div class="field"><label for="meet-place">Public place</label><input class="input" id="meet-place" placeholder="e.g. Rose Garden, main gate" maxlength="100"><p class="hint">📍 A park, café or library. Never a home address.</p></div>' +
+      '<div class="field"><label for="meet-desc">Short description</label><textarea class="input" id="meet-desc" placeholder="What to bring? What ages?" maxlength="600" style="min-height:70px"></textarea></div>' +
+      '<p class="tiny" id="meet-host-note" style="padding:10px 12px;border-radius:12px;background:var(--teal-soft)">Signed-in moms will see your nickname, <b>' + esc(store.profile.nickname) + "</b>, as the host. We never link it to your anonymous posts. Please don't repeat details from those here.</p>" +
+      '<button class="btn btn-primary btn-block" data-act="meet-save" id="meet-save">Publish meetup</button><button class="btn btn-ghost btn-block" data-act="sheet-close">Not now</button></div>');
+  }
+  // Success is only ever announced from the server's answer. Offline, Firestore
+  // keeps waiting instead of failing, so after 10 s she is told it isn't saved yet.
+  function meetWrite(p, what, el, done) {
+    var slow = setTimeout(function () { toast("Not saved yet. Check your connection — still trying."); }, 10000);
+    return p.then(function () { clearTimeout(slow); done(); }, function (e) { clearTimeout(slow); failToast(what, el)(e); });
+  }
+  function publishMeetup(el) {
+    var v = function (id) { return $(id).value.trim(); }, bad = function (id, msg) { toast(msg); $(id).focus(); };
+    var title = v("#meet-title"), date = v("#meet-date"), time = v("#meet-time"), place = v("#meet-place");
+    if (title.length < 3) return bad("#meet-title", "Please add a title for your meetup");
+    if (!date) return bad("#meet-date", "Please pick a date");
+    if (!time) return bad("#meet-time", "Please pick a start time");
+    var d = date.split("-"), t = time.split(":"), at = new Date(+d[0], +d[1] - 1, +d[2], +t[0], +t[1]).getTime();
+    if (!(at > Date.now())) return bad("#meet-date", "Please pick a time in the future");
+    if (at > Date.now() + MEET_MAX_DAYS * 864e5) return bad("#meet-date", "Please pick a date within the next year");
+    if (place.length < 3) return bad("#meet-place", "Please add a public place");
+    var tz = "UTC"; try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone || tz; } catch (e) { /* old browser */ }
+    busy(el);
+    meetWrite(window.Backend.addMeetup(myUid(), { host: cleanNick(store.profile.nickname) || "Mom", title: title, place: place, desc: v("#meet-desc"), city: store.city, cityKey: cityKey(store.city), tz: tz, startsAt: at }),
+      "publish your meetup", el, function () { meetupsSeg = "all"; if ($("#meet-form")) closeSheet(); go("#meetups"); toast("Your meetup is live 🌼"); });
+  }
+  function meetAct(act, id, el) {
+    var B = window.Backend, m = meetById(id);
+    if (act === "meet-retry") { stopMeetups(); rerender(); return; }
+    if (!isRealMode() || !myUid()) { toast("Still connecting — try again in a moment"); return; }
+    if (act === "meet-save") { publishMeetup(el); return; }
+    if (act === "mod-meet-remove") {
+      if (!window.confirm("Remove this meetup for everyone? Its RSVPs and reports will be deleted too.")) return;
+      busy(el);
+      meetWrite(B.removeMeetup(id), "remove the meetup", el, function () { delete modState.postCache["meetup:" + id]; if (parseHash().name === "meetup") go("#meetups"); toast("Meetup removed"); });
+      return;
+    }
+    if (!m) { closeSheet(); toast("This meetup isn't here any more"); return; }
+    if (act === "meet-menu") {
+      // Same report flow as posts: the report's postId is "meetup:<id>" (see V.mod).
+      reportSheet({ title: m.title, subject: "this meetup", author: m.host });
+      $("#sheet").setAttribute("data-pid", "meetup:" + id);
+      return;
+    }
+    if (act === "meet-rsvp") {
+      openSheet("<h3>Going to " + esc(m.title) + '?</h3><p class="muted" id="meet-rsvp-note">Signed-in moms, including the host, will see your nickname, <b>' + esc(store.profile.nickname) + "</b>, on the list. It is never linked to your anonymous posts. You can cancel anytime.</p>" +
+        '<div class="sheet-list"><button class="btn btn-primary btn-block" data-act="meet-going" data-id="' + esc(id) + '" id="meet-going">Yes, I\'m going</button><button class="btn btn-ghost btn-block" data-act="sheet-close">Not now</button></div>');
+      return;
+    }
+    var write, what, ok;
+    if (act === "meet-cancel") {
+      if (!window.confirm("Cancel this meetup? Moms who said they are going will see it is cancelled. This can't be undone.")) return;
+      write = function () { return B.cancelMeetup(id); }; what = "cancel your meetup"; ok = "Meetup cancelled";
+    } else {
+      var on = act === "meet-going";
+      write = function () { return B.setRsvp(myUid(), cleanNick(store.profile.nickname) || "Mom", m, on); };
+      what = on ? "save your RSVP" : "cancel your RSVP"; ok = on ? "You're on the list 🌼" : "RSVP cancelled";
+    }
+    if (meet.saving[id]) return;
+    var saving = meet.saving; saving[id] = true;
+    closeSheet(); rerender();
+    var p = write(), free = function () { delete saving[id]; rerender(); };
+    p.then(free, free);
+    meetWrite(p, what, null, function () { toast(ok); });
+  }
+
   V.meetups = function () {
     if (!hasCity()) return cityGate("meetups", "Meetups");
+    if (liveOrLoading()) return liveMeetupsView();
     var head = '<div class="view"><header class="topbar"><h1>Meetups</h1></header>' + cityStrip() +
       '<p class="muted" style="padding:0 18px 14px;margin-top:-6px;font-size:14px">Small, mom-hosted, in public places in ' + esc(store.city) + ".</p>";
     var host = '<div class="card host-cta"><span style="font-size:28px">🪔</span><div class="grow"><b>Host a meetup</b><span>Stroller walk, chai morning, toy swap — you pick.</span></div><button class="btn btn-ghost btn-sm" data-act="create-meetup" id="host-meetup-btn">Start</button></div>';
     var all = allEvents();
-    if (isRealMode() && all.length === 0) {
-      return { tab: "meetups", html: head +
-        '<div class="events" id="meetups-soon">' + emptyState("🗓️", "No meetups in " + esc(store.city) + " yet", "Meetups are coming soon — small, public and mom-led.") + "</div>" + host + "</div>" };
-    }
     var evs = all.filter(function (e) {
       if (meetupsSeg === "going") return !!(store.rsvp && store.rsvp[e.id]);
       if (meetupsSeg === "city") {
@@ -1388,6 +1583,7 @@
   };
 
   V.meetup = function (id) {
+    if (liveOrLoading()) return hasCity() ? liveMeetupView(id) : V.meetups();
     var e = findEvent(id);
     if (!e) return V.meetups();
     var going = !!(store.rsvp && store.rsvp[e.id]);
@@ -1541,7 +1737,7 @@
   // "Send feedback" while signed in, which ties the request to her account uid.
   // NOT LEGAL ADVICE: a plain-language draft for a small beta. Have a lawyer review
   // it (incl. India's DPDP Act and GDPR/US state laws for moms abroad) before launch.
-  var PRIVACY_UPDATED = "12 October 2026";
+  var PRIVACY_UPDATED = "28 December 2026";
   function privacySection(emoji, title, body) {
     return '<section class="settings-group privacy-sec"><h3><span aria-hidden="true">' + emoji + "</span> " + title + '</h3><div class="card privacy-card">' + body + "</div></section>";
   }
@@ -1557,11 +1753,12 @@
         "<p>Signing in with Google only tells us you have a Google account \u2014 we don\u2019t check identity or gender. " + name + " is a moderated community, so please keep it kind and report anything that feels off.</p>") +
       privacySection("🗂️", "What we store",
         "<p>When you sign in with Google, we receive your <b>name, email address and profile photo</b> from Google. We keep your name and email on your private profile so we know the account is yours.</p>" +
-        "<p>We also store what you add: your nickname, the stages and languages you pick, your <b>city if you add it</b>, your <b>posts and replies</b> (any photo you attach to a post, and whether each one is anonymous), the <b>reactions</b> you give, any posts you report, and <b>feedback notes</b> you send (with the page you sent them from and your browser type).</p>" +
+        "<p>We also store what you add: your nickname, the stages and languages you pick, your <b>city if you add it</b>, your <b>posts and replies</b> (any photo you attach to a post, and whether each one is anonymous), the <b>reactions</b> you give, any posts you report, <b>meetups</b> you host or RSVP to, and <b>feedback notes</b> you send (with the page you sent them from and your browser type).</p>" +
         "<p>When you join with an invite code, we also note <b>which code you used and when you joined</b>, so moderators can manage beta invites.</p>" +
         "<p>All of this lives in <b>Google Firebase</b> (Firebase Authentication and Cloud Firestore). A few settings are also kept in your browser on this device.</p>") +
       privacySection("👀", "What other moms see",
-        "<p>Other moms see your <b>nickname</b> (or <b>\u201cAnonymous mom\u201d</b>), your posts, your replies and reaction counts. They <b>never</b> see your email address, and your profile is readable only by you.</p>") +
+        "<p>Other moms see your <b>nickname</b> (or <b>\u201cAnonymous mom\u201d</b>), your posts, your replies and reaction counts. They <b>never</b> see your email address, and your profile is readable only by you.</p>" +
+        "<p>If you host a meetup or RSVP to one, signed-in moms see your <b>nickname</b> on it. We never link it to your anonymous posts.</p>") +
       privacySection("🫶", "Anonymous posts",
         "<p>When you post or reply anonymously, other moms see \u201cAnonymous mom\u201d instead of your name, and the post itself carries no account ID that links it to you.</p>" +
         "<p>We keep a separate, private record of which account wrote it. <b>Only " + name + " moderators can see it</b> \u2014 so they can act if a post is reported \u2014 and it lets you delete your own post. Anything you write in a post is visible to other moms, so leave out details that could identify you.</p>") +
@@ -1680,7 +1877,7 @@
     if (Object.prototype.hasOwnProperty.call(modState.postCache, pid)) return modState.postCache[pid];
     if (!modState.fetching[pid] && window.Backend.getPost) {
       modState.fetching[pid] = true;
-      window.Backend.getPost(pid).then(function (d) {
+      (pid.indexOf("meetup:") === 0 ? window.Backend.getMeetup(pid.slice(7)) : window.Backend.getPost(pid)).then(function (d) {
         modState.postCache[pid] = d;
         if (parseHash().name === "mod") rerender();
       }).catch(function (e) { console.error("MomSakhi: couldn't load reported post", e); modState.postCache[pid] = null; });
@@ -1691,15 +1888,17 @@
     var head = '<div class="view"><header class="topbar"><h1>Moderation</h1><button class="icon-btn" data-act="back" aria-label="Back">' + icon("back") + "</button></header>";
     if (!canModerate()) return { tab: "me", html: head + emptyState("🔒", "Moderators only", "This page is for " + esc(BRAND.name) + " moderators.") + "</div>" };
     var list = modReports().map(function (r) {
-      var p = modPost(r.postId);
-      var title = p ? (p.title || "(no title)") : (p === null ? "Post already removed or not found" : "Loading post…");
+      var p = modPost(r.postId), mid = String(r.postId || "").indexOf("meetup:") === 0 ? r.postId.slice(7) : "";
+      var title = p ? (p.title || "(no title)") : (p === null ? (mid ? "Meetup" : "Post") + " already removed or not found" : "Loading…");
+      if (p && mid) p.body = "Meetup in " + p.city + ", at " + p.place + ". Hosted by " + p.host + ". " + p.desc;
       var body = p && p.body ? String(p.body) : "";
       if (body.length > 160) body = body.slice(0, 160) + "…";
       return '<article class="card mod-item" id="mod-' + esc(r.id) + '">' +
         '<div class="mod-meta"><span class="tag marigold">' + esc(r.reason || "Reported") + '</span><span class="tiny">' + esc(formatTime(r.createdAt)) + "</span></div>" +
         '<h3 class="mod-title">' + esc(title) + "</h3>" + (body ? '<p class="muted mod-body">' + esc(body) + "</p>" : "") +
         '<div class="mod-actions">' +
-        '<button class="btn btn-danger btn-sm" data-act="mod-remove" data-id="' + esc(r.id) + '" data-pid="' + esc(r.postId) + '">Remove post</button>' +
+        (mid ? '<button class="btn btn-danger btn-sm" data-act="mod-meet-remove" data-id="' + esc(mid) + '">Remove meetup</button>'
+          : '<button class="btn btn-danger btn-sm" data-act="mod-remove" data-id="' + esc(r.id) + '" data-pid="' + esc(r.postId) + '">Remove post</button>') +
         '<button class="btn btn-ghost btn-sm" data-act="mod-keep" data-id="' + esc(r.id) + '">Keep (dismiss report)</button>' +
         "</div></article>";
     }).join("");
@@ -1910,7 +2109,7 @@
           '</div>' +
           '<div class="rr-section"><h3>Upcoming Meetups</h3>' + 
           (!hasCity() ? '<a class="rr-link" href="#meetups">📍 Add your city to see meetups</a>'
-            : isRealMode() ? '<p class="tiny">No meetups in ' + esc(store.city) + " yet.</p>"
+            : liveOrLoading() ? '<a class="rr-link" href="#meetups">🗓️ See meetups in ' + esc(store.city) + "</a>"
             : D.events.slice(0, 2).map(function(e) { return '<a class="rr-link" href="#meetups">🗓️ ' + esc(e.title) + '</a>'; }).join('')) + 
           '</div>' +
           '<div class="rr-section"><h3>Kindness Guidelines</h3><p class="tiny">Supportive reactions only — no downvotes, no shaming. A safe space for moms.</p></div>' +
@@ -2889,10 +3088,10 @@
         save(); rerender(); toast("Post removed"); break;
       }
       case "mod-keep": {
-        if (!window.confirm("Keep this post and dismiss the report?")) break;
+        if (!window.confirm("Keep it and dismiss the report?")) break;
         if (isRealMode()) {
           busy(el);
-          window.Backend.deleteReport(id).then(function () { toast("Report dismissed — post kept"); })
+          window.Backend.deleteReport(id).then(function () { toast("Report dismissed"); })
             .catch(failToast("dismiss the report", el));
           break;
         }
@@ -2985,6 +3184,8 @@
         break;
       }
       case "create-meetup": openCreateMeetupSheet(); break;
+      case "meet-retry": case "meet-save": case "meet-menu": case "meet-rsvp": case "meet-going":
+      case "meet-leave": case "meet-cancel": case "mod-meet-remove": meetAct(act, id, el); break;
       case "save-meetup": {
         var t = $("#new-meetup-title"), d = $("#new-meetup-date"), tm = $("#new-meetup-time"), p = $("#new-meetup-place"), c = $("#new-meetup-circle"), ds = $("#new-meetup-desc");
         var title = t ? t.value.trim() : "";
@@ -3288,6 +3489,7 @@
     if (modState.unsubWl) { modState.unsubWl(); modState.unsubWl = null; }
     if (modState.unsubMem) { modState.unsubMem(); modState.unsubMem = null; }
     if (modState.unsubPro) { modState.unsubPro(); modState.unsubPro = null; }
+    if (!u || (meet.key && meet.key.indexOf(u.uid + "|") !== 0)) stopMeetups();
     modState.isMod = false; modState.reports = []; modState.postCache = {}; modState.fetching = {}; modState.feedback = []; modState.invites = []; modState.waitlist = []; modState.members = {}; modState.profiles = {};
     if (!u || !B || !B.checkModerator) return;
     B.checkModerator(u.uid).then(function (isMod) {

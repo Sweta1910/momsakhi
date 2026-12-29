@@ -789,7 +789,7 @@ for (const real of [false, true]) {
   ok(!m.includes('city-gate') && m.includes('Pune') && m.includes('data-act="edit-city"'), tag + 'meetups after city: ' + m);
   ok(A.V.me().html.includes('>Pune<'), tag + 'Me shows city');
   if (real) {
-    ok(m.includes('No meetups in Pune yet') && !m.includes('data-act="rsvp"') && !m.includes('Shoreline'), 'real meetups must be an honest empty state: ' + m);
+    ok(m.includes('Loading meetups in Pune') && !m.includes('coming soon') && !m.includes('data-act="rsvp"') && !m.includes('Shoreline'), 'real meetups must say loading until the server answers: ' + m);
     A.V.nearby(); // opt-in screen first
   } else {
     ok(m.includes('data-act="rsvp"') && m.includes('sample data (demo)'), 'demo meetups list: ' + m);
@@ -1164,7 +1164,7 @@ const h = pv.html;
 ['Who can join', '18 and over', 'What we store', 'Google Firebase', 'What other moms see', 'Anonymous mom',
  'Anonymous posts', 'Not medical advice', 'local emergency number', 'href="#safety"', 'Community rules',
  'No ads, selling or spam', 'medical misinformation', 'Moderators may remove', 'Delete my account',
- 'within 30 days', 'Send feedback', 'never sell your data', 'Changes to these terms', 'Last updated: 12 October 2026'
+ 'within 30 days', 'Send feedback', 'never sell your data', 'Changes to these terms', 'Last updated: 28 December 2026'
 ].forEach(function (s) { ok(h.includes(s), 'missing: ' + s); });
 ok(!h.includes('@'), 'privacy page must not contain any email address');
 ok(!/mailto:/i.test(h), 'privacy page must not contain mailto');
@@ -2018,7 +2018,7 @@ for (const [k, h] of Object.entries(pages)) {
 }
 ok(pages.chats.includes('Messages are coming soon') && pages['chat/' + D.moms[0].id].includes('Messages are coming soon'), 'chats coming soon: ' + pages.chats);
 ok(pages.nearbyOn.includes('coming soon') && pages.nearbyOff.includes('coming soon') && !pages.nearbyOff.includes('nearby-toggle'), 'nearby coming soon');
-ok(pages.meetups.includes('coming soon') && !pages.meetups.includes('data-act="soon"'), 'meetups coming soon');
+ok(!pages.meetups.includes('coming soon') && pages.meetups.includes('data-act="create-meetup"'), 'meetups are live');
 const home = w.AANGAN.V.home().html;
 D.circles.forEach(c => ok(!home.includes(c.members + ' moms'), 'real home shows fictional member count ' + c.members));
 ok(!pages.me.includes('Who can message me') && !pages.me.includes('Hugs given') && !pages.me.includes('id="set-nearby"'), 'real Me has demo-only settings/stats');

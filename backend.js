@@ -332,6 +332,54 @@
         });
       };
 
+      // ---- Meetups (2026-12-28, see /meetups and /meetupRsvps in firestore.rules).
+      // One RSVP = one doc /meetupRsvps/{meetupId}_{uid}; the count is how many there
+      // are, so nobody can forge it. Our own unconfirmed writes are skipped (their
+      // server time is still null): a mom only ever sees what the server accepted.
+      function listenByCity(name, ck, cb, onError) {
+        return onSnapshot(query(collection(db, name), where("cityKey", "==", ck)), function(snap) {
+          var items = [];
+          snap.forEach(function(d) {
+            var data = d.data();
+            if (!data.createdAt) return;
+            if (data.cancelled && !data.cancelledAt) data.cancelled = false;
+            data.id = d.id;
+            items.push(data);
+          });
+          cb(items);
+        }, onError);
+      }
+      Backend.listenMeetups = function(ck, cb, onError) { return listenByCity("meetups", ck, cb, onError); };
+      Backend.listenRsvps = function(ck, cb, onError) { return listenByCity("meetupRsvps", ck, cb, onError); };
+      Backend.addMeetup = function(uid, m) {
+        return addDoc(collection(db, "meetups"), {
+          uid: uid, host: m.host, title: m.title, place: m.place, desc: m.desc, city: m.city, cityKey: m.cityKey, tz: m.tz,
+          startsAt: modules[2].Timestamp.fromMillis(m.startsAt), cancelled: false, createdAt: serverTimestamp()
+        });
+      };
+      Backend.cancelMeetup = function(id) {
+        return updateDoc(doc(db, "meetups", id), { cancelled: true, cancelledAt: serverTimestamp() });
+      };
+      Backend.setRsvp = function(uid, name, m, on) {
+        var ref = doc(db, "meetupRsvps", m.id + "_" + uid);
+        return on ? setDoc(ref, { meetup: m.id, uid: uid, name: name, cityKey: m.cityKey, createdAt: serverTimestamp() }) : deleteDoc(ref);
+      };
+      Backend.getMeetup = function(id) {
+        return getDoc(doc(db, "meetups", id)).then(function(snap) { return snap.exists() ? snap.data() : null; });
+      };
+      // Moderators only: the meetup, its RSVPs and its reports in one batch.
+      Backend.removeMeetup = function(id) {
+        return Promise.all([
+          getDocs(query(collection(db, "meetupRsvps"), where("meetup", "==", id))),
+          getDocs(query(collection(db, "reports"), where("postId", "==", "meetup:" + id)))
+        ]).then(function(res) {
+          var batch = writeBatch(db);
+          res.forEach(function(s) { s.forEach(function(d) { batch.delete(d.ref); }); });
+          batch.delete(doc(db, "meetups", id));
+          return batch.commit();
+        });
+      };
+
       // ---- Moderation (rules are the real gate; see firestore.rules isModerator()).
       // Resolves true only if /moderators/{uid} exists. Rules let a mom read only her
       // own moderators doc, so this never leaks who the moderators are.
