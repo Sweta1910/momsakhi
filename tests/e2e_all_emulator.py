@@ -87,8 +87,11 @@ def serve(folder):
     class Quiet(http.server.SimpleHTTPRequestHandler):
         def log_message(self, *args):
             pass
+
+    class Server(http.server.ThreadingHTTPServer):
+        request_queue_size = 128  # four phones load at once; the default of 5 resets connections
     port = _free_port()
-    httpd = http.server.ThreadingHTTPServer(("127.0.0.1", port), functools.partial(Quiet, directory=folder))
+    httpd = Server(("127.0.0.1", port), functools.partial(Quiet, directory=folder))
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     return "http://127.0.0.1:%d" % port
 
