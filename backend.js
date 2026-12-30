@@ -153,6 +153,10 @@
     });
     return out;
   };
+  // Is what the server has what she is sending now?
+  Backend.sameWords = function(a, b) {
+    return !!a.anon === !!b.anon && ["title", "body", "circle", "photo", "intent"].every(function(k) { return (a[k] || "") === (b[k] || ""); });
+  };
   Backend._postPayload = postPayload;
   Backend._replyPayload = replyPayload;
   Backend._authorRecord = authorRecord;
@@ -316,17 +320,22 @@
       // and nobody can claim someone else's post. Resolves with the post's ref.
       // Both sends are transactions: offline they fail and say so, instead of queueing
       // and going out later by themselves. `id` stays the same for every try of one
-      // draft; rules refuse a second create, so a try that had landed counts as sent.
+      // draft; rules refuse a second create. A try that had landed counts as sent only if
+      // it says the same; otherwise "already-sent", so nothing is claimed that isn't so.
       Backend.newId = function() { return doc(collection(db, "posts")).id; };
-      function sendOnce(ref, write) {
+      function sendOnce(ref, data, write) {
         return runTransaction(db, function(tx) { write(tx); return Promise.resolve(); }).then(function() { return ref; }, function(e) {
-          return getDoc(ref).catch(function() { throw e; }).then(function(s) { if (!s.exists()) throw e; return ref; });
+          return getDoc(ref).catch(function() { throw e; }).then(function(s) {
+            if (!s.exists()) throw e;
+            if (!Backend.sameWords(s.data(), data)) throw { code: "already-sent" };
+            return ref;
+          });
         });
       }
       Backend.addPost = function(uid, authorName, isAnon, circle, title, body, meta, hue, intent, photo, id) {
         var data = postPayload(uid, authorName, isAnon, circle, title, body, meta, hue, intent, serverTimestamp(), photo);
         var postRef = doc(db, "posts", id || Backend.newId());
-        return sendOnce(postRef, function(tx) {
+        return sendOnce(postRef, data, function(tx) {
           tx.set(postRef, data);
           if (data.anon) tx.set(doc(db, "postAuthors", postRef.id), authorRecord(uid, serverTimestamp()));
         });
@@ -336,11 +345,12 @@
       // The feed's counter moves in the same write, so it can't miss or double.
       Backend.addReply = function(postId, uid, authorName, isAnon, body, hue, id) {
         var data = replyPayload(uid, authorName, isAnon, body, hue, serverTimestamp());
+        data.counted = true;  // rules: only with its +1 below, and only then can deleting it take one off
         var replyRef = doc(db, "posts", postId, "replies", id || Backend.newId());
-        return sendOnce(replyRef, function(tx) {
+        return sendOnce(replyRef, data, function(tx) {
           tx.set(replyRef, data);
           if (data.anon) tx.set(doc(db, "postAuthors", postId, "replies", replyRef.id), authorRecord(uid, serverTimestamp()));
-          tx.update(doc(db, "posts", postId), { replyCount: increment(1) });
+          tx.update(doc(db, "posts", postId), { replyCount: increment(1), lastReply: replyRef.id });
         });
       };
 
@@ -638,17 +648,19 @@
       };
       // Author (or moderator) "Delete reply": the reply and, if anonymous, its
       // private author record. The feed's count goes down in the same write; lastGone
-      // names the deleted reply, which is how the rules know the -1 is real.
+      // names the deleted reply, which is how the rules know the -1 is real. A reply that
+      // was never counted for sure (an old app's) is refused the -1: then just delete it.
       Backend.deleteReply = function(postId, replyId, anon) {
         var ref = doc(db, "posts", postId, "replies", replyId), post = doc(db, "posts", postId);
-        return runTransaction(db, function(tx) {
+        function run(minus) { return runTransaction(db, function(tx) {
           return Promise.all([tx.get(ref), tx.get(post)]).then(function(s) {
             if (!s[0].exists()) return;
             tx.delete(ref);
             if (anon || s[0].data().anon === true) tx.delete(doc(db, "postAuthors", postId, "replies", replyId));
-            if (s[1].exists() && s[1].data().replyCount > 0) tx.update(post, { replyCount: increment(-1), lastGone: replyId });
+            if (minus && s[1].exists() && s[1].data().replyCount > 0) tx.update(post, { replyCount: increment(-1), lastGone: replyId });
           });
-        });
+        }); }
+        return run(true).catch(function(e) { if (e && e.code === "permission-denied") return run(false); throw e; });
       };
 
       // ---- Reactions (see the long comment in firestore.rules). One batch writes

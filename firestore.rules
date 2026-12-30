@@ -191,6 +191,7 @@ service cloud.firestore {
                             request.resource.data.keys().hasOnly(['blocked', 'hidden', 'saved']) &&
                             request.resource.data.keys().hasAll(['blocked', 'hidden', 'saved']) &&
                             okList('blocked') && okList('hidden') && okList('saved');
+      allow delete: if request.auth != null && request.auth.uid == uid;
     }
 
     match /profiles/{uid} {
@@ -233,14 +234,33 @@ service cloud.firestore {
     }
     
     // The feed's reply count goes down by one only together with a reply that is really
-    // deleted in the same write (that delete has its own rule: author or moderator).
+    // deleted in the same write (that delete has its own rule: author or moderator),
+    // and only if that reply was counted: it says so itself (replyCounted), or it is from
+    // before these rules, when replies didn't say. SET THE DATE to the day they go live.
     function replyGone(postId) {
       let d = request.resource.data;
       let r = /databases/$(database)/documents/posts/$(postId)/replies/$(d.lastGone);
       return d.diff(resource.data).affectedKeys().hasOnly(['replyCount', 'lastGone']) &&
              d.lastGone is string && d.lastGone.matches('^[A-Za-z0-9]{1,40}$') &&
              resource.data.replyCount > 0 && d.replyCount == resource.data.replyCount - 1 &&
-             exists(r) && !existsAfter(r);
+             exists(r) && !existsAfter(r) &&
+             (get(r).data.get('counted', false) == true || get(r).data.createdAt < timestamp.date(2027, 1, 1));
+    }
+    // The +1. The current app names the new reply in lastReply; older ones only add one.
+    function replyAdded(postId) {
+      let d = request.resource.data;
+      let keys = d.diff(resource.data).affectedKeys();
+      return keys.hasOnly(['replyCount', 'lastReply']) &&
+             d.replyCount == resource.data.get('replyCount', 0) + 1 &&
+             (!keys.hasAny(['lastReply']) || (d.lastReply is string && d.lastReply.matches('^[A-Za-z0-9]{1,40}$') &&
+              !exists(/databases/$(database)/documents/posts/$(postId)/replies/$(d.lastReply)) &&
+              existsAfter(/databases/$(database)/documents/posts/$(postId)/replies/$(d.lastReply))));
+    }
+    // A reply may say it was counted only if the +1 in the same write is its own.
+    function replyCounted(postId, replyId) {
+      let p = /databases/$(database)/documents/posts/$(postId);
+      return request.resource.data.counted == true && getAfter(p).data.lastReply == replyId &&
+             getAfter(p).data.replyCount == get(p).data.get('replyCount', 0) + 1;
     }
 
     // Every read and write below needs isMember() (2026-10-14 open beta: any
@@ -278,10 +298,7 @@ service cloud.firestore {
       // Any signed-in mom may bump replyCount by exactly +1 when she replies
       // (client uses updateDoc(increment(1))); no other field may change.
       // The other allowed update: one reaction count +-1 together with her marker.
-      allow update: if isMember() && ((
-                    request.resource.data.diff(resource.data).affectedKeys().hasOnly(['replyCount']) &&
-                    request.resource.data.replyCount == resource.data.get('replyCount', 0) + 1) ||
-                    reactionBump(postId) || replyGone(postId) ||
+      allow update: if isMember() && ((replyAdded(postId) || reactionBump(postId) || replyGone(postId)) ||
                     (
                       (isModerator() || resource.data.get('uid', null) == request.auth.uid || isAnonAuthor(/databases/$(database)/documents/postAuthors/$(postId))) &&
                       request.resource.data.diff(resource.data).affectedKeys().hasOnly(['body', 'title', 'editedAt', 'photo']) &&
@@ -304,7 +321,9 @@ service cloud.firestore {
       match /replies/{replyId} {
         allow read: if isMember();
         allow create: if isMember() &&
-                      request.resource.data.keys().hasOnly(['uid', 'author', 'anon', 'body', 'hue', 'createdAt']) &&
+                      request.resource.data.keys().hasOnly(['uid', 'author', 'anon', 'body', 'hue', 'createdAt', 'counted']) &&
+                      request.resource.data.createdAt == request.time &&
+                      (!('counted' in request.resource.data) || replyCounted(postId, replyId)) &&
                       request.resource.data.body is string &&
                       request.resource.data.body.size() <= 4000 &&
                       (request.resource.data.get('anon', false) == true

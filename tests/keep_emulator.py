@@ -27,6 +27,7 @@ from playwright.async_api import async_playwright
 
 NEW = sys.argv[sys.argv.index("--app") + 1] if "--app" in sys.argv else e.APP
 READY = "window.Backend && Backend.isReal && Backend.user && Backend.posts && Backend.posts.length"
+RULES = os.path.join(tempfile.mkdtemp(), "firestore.rules")
 LISTS = {"blocked": ["Priya"], "hidden": ["p1"], "saved": ["p2"]}
 
 
@@ -50,6 +51,14 @@ def gone(who, pid, to, name, *deleted):
         {"update": {"name": ROOT + "/posts/" + pid, "fields": {"replyCount": val(to), "lastGone": val(name)}}, "updateMask": {"fieldPaths": ["replyCount", "lastGone"]}}]})
 
 
+def counted(who, pid, to, *rids):
+    """The current app's reply: the +1 in the same write names it."""
+    return call(who, "POST", ROOT + ":commit", {"writes": [
+        {"update": {"name": "%s/posts/%s/replies/%s" % (ROOT, pid, r), "fields": {k: val(v) for k, v in {"uid": who, "author": "A", "anon": False, "body": "x", "counted": True}.items()}},
+         "updateTransforms": [{"fieldPath": "createdAt", "setToServerValue": "REQUEST_TIME"}]} for r in rids] + [
+        {"update": {"name": ROOT + "/posts/" + pid, "fields": {"replyCount": val(to), "lastReply": val(rids[-1])}}, "updateMask": {"fieldPaths": ["replyCount", "lastReply"]}}]})
+
+
 def rules():
     yes("(seed a moderator, admin)", write("owner", "moderators/mod", {"ok": True}, ()))
     yes("she writes her own lists", lists("amy", "amy"))
@@ -61,6 +70,7 @@ def rules():
         no(name + " lists everyone's", c.query(who, "userPrivate"))
         no(name + " searches everyone's for a post", c.query(who, "userPrivate", "saved", "ARRAY_CONTAINS", "p2"))
         no(name + " searches by collection group", call(who, "POST", ROOT + ":runQuery", {"structuredQuery": {"from": [{"collectionId": "userPrivate", "allDescendants": True}]}}))
+    yes("she deletes her own lists", em.delete("amy", "userPrivate/amy"))
     no("an extra field in her lists", lists("amy", "amy", extra={"note": val("x")}))
     no("a list that is not a list", lists("amy", "amy", {"blocked": [], "hidden": []}, {"saved": val("x")}))
     no("2001 entries", lists("amy", "amy", dict(LISTS, saved=["p%d" % i for i in range(2001)])))
@@ -77,9 +87,10 @@ def rules():
     no("the same anonymous post a second time", post("amy", "quiet", True))
     yes("named post", post("amy", "open"))
     no("the same named post a second time", post("amy", "open"))
-    for r in ("r1", "r2"):
-        yes("reply " + r, reply("bea", "open", r))
-        yes("count up", call("bea", "POST", ROOT + ":commit", {"writes": [{"transform": {"document": ROOT + "/posts/open", "fieldTransforms": [{"fieldPath": "replyCount", "increment": val(1)}]}}]}))
+    yes("reply r1, counted", counted("bea", "open", 1, "r1"))
+    for r in ("r2",):
+        yes("old app: reply " + r, reply("bea", "open", r))
+        yes("old app: count up", call("bea", "POST", ROOT + ":commit", {"writes": [{"transform": {"document": ROOT + "/posts/open", "fieldTransforms": [{"fieldPath": "replyCount", "increment": val(1)}]}}]}))
     no("the same reply a second time", reply("bea", "open", "r1"))
     no("count down with nothing deleted", gone("bea", "open", 1, "r1"))
     no("count down naming a reply that never was", gone("bea", "open", 1, "zz"))
@@ -87,7 +98,13 @@ def rules():
     no("deleting another mom's reply", gone("cat", "open", 1, "r1", "r1"))
     yes("her reply deleted and the count down by one", gone("bea", "open", 1, "r1", "r1"))
     no("the same deletion counted again", gone("bea", "open", 0, "r1"))
+    no("count down for a reply that never proved it was counted", gone("bea", "open", 0, "r2", "r2"))
+    no("a reply that says it was counted without the +1", c.commit("bea", ("posts/open/replies/r3", {"uid": "bea", "author": "A", "anon": False, "body": "x", "counted": True}, ["createdAt"])))
+    no("two counted replies with a single +1", counted("bea", "open", 2, "r4", "r5"))
+    no("a backdated reply", c.commit("bea", ("posts/open/replies/r6", {"uid": "bea", "author": "A", "anon": False, "body": "x", "createdAt": datetime(2020, 1, 1)}, [])))
     yes("old app: reply deleted, count left alone", em.delete("bea", "posts/open/replies/r2"))
+    yes("(a reply from before these rules, admin)", c.commit("owner", ("posts/open/replies/r7", {"uid": "bea", "author": "A", "anon": False, "body": "x", "createdAt": datetime(2026, 11, 1)}, [])))
+    yes("a reply from before these rules deleted and the count down by one", gone("bea", "open", 0, "r7", "r7"))
 
 
 async def part(name, fn):
@@ -98,6 +115,9 @@ async def part(name, fn):
         check("%s: ran to the end" % name, False, repr(x).split("Call log")[0] + " ".join(t for t in traceback.format_tb(x.__traceback__) if "keep_emulator" in t)[-400:])
 
 
+SAID = []  # what the app said in pop-ups since it was last opened
+
+
 async def reopen(m, online=True):
     """The app is closed and opened again."""
     await m.page.close()
@@ -105,7 +125,12 @@ async def reopen(m, online=True):
         await m.ctx.set_offline(False)
     m.page = await m.ctx.new_page()
     m.page.set_default_timeout(9000)
-    m.page.on("dialog", lambda d: asyncio.ensure_future(d.accept()))
+    del SAID[:]
+
+    def answer(d):
+        SAID.append(d.message)
+        asyncio.ensure_future(d.accept())
+    m.page.on("dialog", answer)
     await m.page.goto(m.base + "/index.html?emu=1#home")
     await m.page.wait_for_function(READY)
 
@@ -230,6 +255,11 @@ async def story(browser, live, folder):
         await a.page.fill("#ask-body", "Every word")
         anon = await a.page.get_attribute("[data-act='ask-anon']", "aria-checked")
         await a.click("[data-act='ask-anon']")
+        await reopen(a)  # closed right after the switch, before any tap on Post
+        await a.go("#ask")
+        got = [await a.page.input_value("#ask-body"), await a.page.get_attribute("[data-act='ask-anon']", "aria-checked")]
+        check("closed right after switching anonymous: words and choice are kept", got == ["Every word", "false" if anon == "true" else "true"], got)
+        await a.ctx.set_offline(True)
         t0 = time.time()
         await a.click("#ask-post")
         try:
@@ -279,6 +309,127 @@ async def story(browser, live, folder):
         n = await copies("Answer got lost")
         check("the post arrived but the answer was lost: no second copy", hits and n == 1 and not left, (hits, n, left))
     await part("lost answer", lost_answer)
+
+    async def changed_since():
+        """The first try lands, the answer is lost, and she changes it before trying again."""
+        said = []
+        a.page.on("dialog", lambda d: said.append(d.message))
+        for title, relisten in (("Named first try", False), ("Second first try", True)):
+            hits = []
+            del said[:]
+
+            async def lose(r):
+                hits.append(1)
+                if len(hits) == 1:
+                    await r.fetch()
+                    await a.ctx.set_offline(True)
+                await r.abort()
+            await a.go("#ask")
+            await a.page.fill("#ask-title", title)
+            if await a.page.get_attribute("[data-act='ask-anon']", "aria-checked") == "true":
+                await a.click("[data-act='ask-anon']")
+            await a.page.evaluate("() => { Backend._unsubPosts(); }")  # the feed is not listening meanwhile
+            await a.ctx.route("**/*:commit*", lose)
+            await a.click("#ask-post")
+            await a.page.wait_for_function("document.querySelector('#toast').textContent.includes('Not sent.')", timeout=25000)
+            await a.ctx.unroute("**/*:commit*", lose)
+            await a.ctx.set_offline(False)
+            first = await copies(title)
+            await a.page.fill("#ask-body", "Changed since")
+            await a.click("[data-act='ask-anon']")
+            if relisten:
+                await reopen(a)
+                await a.page.wait_for_timeout(700)
+                await a.go("#ask")
+            else:
+                await a.click("#ask-post")
+                await a.page.wait_for_timeout(1500)
+            got = [await a.page.evaluate("location.hash"), await a.page.input_value("#ask-title"), await a.page.input_value("#ask-body"), await a.page.get_attribute("[data-act='ask-anon']", "aria-checked")]
+            how = "the feed shows it" if relisten else "she taps Post again"
+            check("first try landed unseen, she went anonymous, %s: told so, new version kept, nothing claimed" % how,
+                  first == 1 and got == ["#ask", title, "Changed since", "true"] and any("first try did go out" in x for x in said + SAID) and await copies(title) == 1, (first, got, said, SAID))
+            await a.click("#ask-post")
+            await a.page.wait_for_function("location.hash.startsWith('#q/')")
+            new = await e.fields("posts/" + (await a.page.evaluate("location.hash"))[3:])
+            check("... and sending it as well really is anonymous", new.get("anon") in (True, "true") and "uid" not in new and new.get("body") == "Changed since" and await copies(title) == 2, new)
+        hits = []
+
+        async def lose_reply(r):
+            hits.append(1)
+            if len(hits) == 1:
+                await r.fetch()
+                await a.ctx.set_offline(True)
+            await r.abort()
+        await a.go("#q/" + p["hidden"])
+        await a.page.locator("#reply-text").wait_for()
+        await a.page.fill("#reply-text", "First reply")
+        await a.page.evaluate("() => { Backend._unsubReplies(); }")
+        await a.ctx.route("**/*:commit*", lose_reply)
+        await a.click("#reply-send")
+        await a.page.wait_for_function("document.querySelector('#toast').textContent.includes('Not sent.')", timeout=25000)
+        await a.ctx.unroute("**/*:commit*", lose_reply)
+        await a.page.fill("#reply-text", "Second thoughts")
+        await reopen(a)
+        await a.go("#q/" + p["hidden"])
+        await a.has(".answers", "First reply")
+        await a.page.wait_for_timeout(300)
+        got = await a.page.input_value("#reply-text")
+        check("a reply landed unseen and she rewrote it: told so, new words kept", got == "Second thoughts" and any("first try did go out" in x for x in SAID), (got, SAID))
+        await a.click("#reply-send")
+        await a.has(".answers", "Second thoughts")
+        n = (await e.fields("posts/" + p["hidden"]))["replyCount"]
+        check("... and both are counted once each", int(n) == 2, n)
+    await part("changed since", changed_since)
+
+    async def full_phone():
+        await a.go("#ask")
+        await a.page.fill("#ask-title", "Phone is full")
+        got = await a.page.evaluate("""() => {
+          const set = Storage.prototype.setItem;
+          Storage.prototype.setItem = function (k, v) { if (v.includes('data:image/')) throw new DOMException('full', 'QuotaExceededError'); return set.call(this, k, v); };
+          const s = JSON.parse(localStorage['aangan.demo.v1']);
+          window.__set = set; return !!s.drafts.ask; }""")
+        png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+        import base64
+        await a.page.locator("input[type=file]").first.set_input_files({"name": "p.png", "mimeType": "image/png", "buffer": base64.b64decode(png.split(",")[1])})
+        await a.page.wait_for_timeout(500)
+        shown = await a.page.locator("#screen img[src^='data:image/']").count()
+        await a.page.fill("#ask-body", "Words after the photo")
+        kept = await a.page.evaluate("JSON.parse(localStorage['aangan.demo.v1']).drafts.ask")
+        check("full phone: a photo that doesn't fit doesn't cost her the words", got and shown and kept["body"] == "Words after the photo" and not kept["photo"], (got, shown, kept))
+        await a.page.evaluate("() => { Storage.prototype.setItem = window.__set; }")
+        await a.page.fill("#ask-title", "")
+        await a.page.fill("#ask-body", "")
+        await reopen(a)
+        await a.go("#ask")
+        await a.page.fill("#ask-title", "")
+    await part("full phone", full_phone)
+
+    async def stale_sheet():
+        before = await a.page.evaluate("JSON.parse(localStorage['aangan.demo.v1']).blocked")
+        await a.go("#home")
+        await a.click("#post-%s [data-act='post-menu']" % p["hidden"])
+        await a.click("[data-act='block']")
+        await a.go("#me")
+        await a.click("[data-act='blocked-list']")
+        await a.page.evaluate("document.querySelector(\"[data-act='unblock']\").setAttribute('data-who', 'GoneAlready')")
+        await a.click("[data-act='unblock']")
+        now = await a.page.evaluate("JSON.parse(localStorage['aangan.demo.v1']).blocked")
+        check("a stale line in the Blocked list unblocks nobody else", now == before + ["NeemChitra"], (before, now))
+        await a.click("[data-act='blocked-list']")
+        await a.click("[data-act='unblock']")
+    await part("stale sheet", stale_sheet)
+
+    async def moderator():
+        await e.rest(write, "owner", "moderators/" + e.BELA, {"ok": True}, ())
+        await signout(b)
+        await b.click("#google-signin")
+        await b.says("TulipBela")
+        await b.page.locator("#post-" + p["mine"]).wait_for()
+        await b.page.wait_for_timeout(700)
+        got = await menu(b, "#post-%s [data-act='post-menu']" % p["mine"])
+        check("a moderator signed out and in again: her own anonymous post is hers", "Remove your post" in got and "Report" not in got, got)
+    await part("moderator", moderator)
 
     async def reply_draft():
         await a.go("#q/" + p["saved"])
@@ -371,10 +522,15 @@ async def run(live, folder):
 
 def main():
     java, jar = e.tools()
+    # As if these rules had gone live on 1 December 2026: replies made now are "after".
+    text = open(e.APP + "/firestore.rules").read()
+    assert text.count("timestamp.date(2027, 1, 1)") == 1
+    with open(RULES, "w") as f:
+        f.write(text.replace("timestamp.date(2027, 1, 1)", "timestamp.date(2026, 12, 1)"))
     for name in ("firebase-app.js", "firebase-firestore.js"):
         with urllib.request.urlopen(e.SDK + name, timeout=8) as r:
             e.sdk[name] = r.read()
-    emu = subprocess.Popen([java, "-jar", jar, "--host=127.0.0.1", "--port=%d" % em.PORT, "--rules=" + e.APP + "/firestore.rules"],
+    emu = subprocess.Popen([java, "-jar", jar, "--host=127.0.0.1", "--port=%d" % em.PORT, "--rules=" + RULES],
                            stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
     try:
         for _ in range(120):

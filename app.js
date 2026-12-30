@@ -93,7 +93,15 @@
   // localStorage (a stale/forged flag would only hide buttons anyway -- Firestore
   // rules are the real gate). Reset on every auth change by syncModerator().
   var modState = { isMod: false, reports: [], unsub: null, postCache: {}, fetching: {}, feedback: [], unsubFb: null, invites: [], unsubInv: null };
-  function save() { try { localStorage.setItem(STORE_KEY, JSON.stringify(store)); } catch (e) { /* ignore */ } }
+  function save() {
+    try { localStorage.setItem(STORE_KEY, JSON.stringify(store)); return true; } catch (e) {
+      // Phone full: a draft's photo must not cost her the words, blocks and settings.
+      var ask = store.drafts && store.drafts.ask;
+      if (!ask || !ask.photo) return false;
+      ask.photo = null;
+      return save();
+    }
+  }
 
   // ---- Who she blocked, what she hid and saved: in her own /userPrivate/{uid} doc,
   // which only her account can open, so they survive signing out and a new phone. The
@@ -155,7 +163,7 @@
   var notMine = {};
   function checkingAnon(key, el) {
     var B = window.Backend, u = B.user, k = u && u.uid + key, at = location.hash;
-    if (!isRealMode() || !u || !B.wroteAnon || modState.isMod || (store.myAnon && store.myAnon[key]) || notMine[k]) return false;
+    if (!isRealMode() || !u || !B.wroteAnon || (store.myAnon && store.myAnon[key]) || notMine[k]) return false;
     var id = key.split("_");
     el.disabled = true;
     Promise.race([B.wroteAnon(u.uid, id[0], id[1]), new Promise(function (r, no) { setTimeout(no, 3000); })]).then(function (hers) {
@@ -1301,20 +1309,31 @@
     if (Object.keys(replies).length) d.replies = replies;
     var sig = JSON.stringify(d);
     if (sig === draftSig) return;
-    draftSig = sig; store.drafts = d; save();
+    store.drafts = d; draftSig = save() ? sig : null;
   }
   function clearReply(pid) {
     if (replyDraft.pid === pid) { replyDraft.saving = false; replyDraft.text = ""; replyDraft.nudge = null; replyDraft.id = null; }
     else if (store.drafts && store.drafts.replies) delete store.drafts.replies[pid];
     draftSig = null; keepDrafts();
   }
-  function notSent(what, btn) {
+  // An earlier try got through after all. Same words: the draft is done with. She has
+  // changed them since: keep hers, as a new post, and say so. True = done with.
+  function arrived(draft, same) {
+    if (same) return true;
+    draft.id = null;
+    if (replyDraft.pid && replyDraft.pid === draft.pid) replyDraft.id = null;
+    draftSig = null; keepDrafts();
+    window.alert("Your first try did go out, the way it was before your changes. Your changed version is still here and is not sent. You can edit or delete the first one, or send this one as well.");
+    return false;
+  }
+  function notSent(what, btn, draft) {
     return function (e) {
+      if (errCode(e) === "already-sent") { if (btn) btn.disabled = false; arrived(draft, false); rerenderIdle(); return; }
       if (!/unavailable|deadline|offline/.test(errCode(e))) { failToast(what, btn)(e); return; }
       console.warn("MomSakhi: not sent", e);
       if (btn) btn.disabled = false;
       rerenderIdle();
-      toast("Not sent. Your words are saved on this phone. Tap again when you have signal.");
+      toast(draftSig === null ? "Not sent. Keep the app open and tap again when you have signal." : "Not sent. Your words are saved on this phone. Tap again when you have signal.");
     };
   }
   V.ask = function (circleId) {
@@ -3290,7 +3309,7 @@
             }
             askDraft = freshAsk(); keepDrafts();
             go("#q/" + docRef.id); toast("Posted to " + cn + " 💛");
-          }).catch(function (e) { sent(); askDraft.saving = false; notSent("post", el)(e); });
+          }).catch(function (e) { sent(); askDraft.saving = false; notSent("post", el, askDraft)(e); });
           break;
         }
 
@@ -3374,7 +3393,7 @@
             clearReply(pid); rerender();
             setTimeout(function () { var s = $("#screen"); s.scrollTop = s.scrollHeight; }, 30);
             toast("Reply posted 💛");
-          }).catch(function (e) { replied(); sending.saving = false; notSent("post your reply", el)(e); });
+          }).catch(function (e) { replied(); sending.saving = false; notSent("post your reply", el, sending)(e); });
           break;
         }
         (store.answers[pid] = store.answers[pid] || []).push({ id: "ua" + Date.now(), anon: replyDraft.anon, author: replyDraft.anon ? null : store.profile.nickname, hue: D.me.hue, time: "now", body: txt, reactions: {} });
@@ -3665,7 +3684,7 @@
         openSheet('<h3>Blocked moms</h3><p class="muted">' + (isRealMode() ? "You won\'t see their posts, replies or Nearby entry, except posts they make anonymously. They can still see yours." : "Blocked moms can\'t see you, message you, or reply to you.") + '</p><div class="sheet-list">' + (bl || '<p class="tiny" style="padding:10px 4px">No one blocked. 🌿</p>') + '<button class="sheet-item" data-act="sheet-close">' + icon("close") + "<span>Close</span></button></div>");
         break;
       }
-      case "unblock": store.blocked.splice(store.blocked.indexOf(el.getAttribute("data-who")), 1); save(); syncKept(); closeSheet(); rerender(); toast("Unblocked"); break;
+      case "unblock": store.blocked = store.blocked.filter(function (b) { return b !== el.getAttribute("data-who"); }); save(); syncKept(); closeSheet(); rerender(); toast("Unblocked"); break;
       case "guidelines":
         openSheet('<h3>Our promise to each other</h3><div class="sheet-list" style="gap:10px;font-size:14px">' +
           ["💛 Assume every mom is doing her best.", "🙅🏽‍♀️ No shaming — feeding, sleep, work, culture or choices.", "🔒 What's shared here stays here.", "🩺 Advice isn't a diagnosis. Experts are badged.", "🚩 Report anything that feels off. We act within 24h."].map(function (g) { return '<div class="card" style="padding:12px 14px">' + g + "</div>"; }).join("") +
@@ -3995,7 +4014,8 @@
       B._currentReplies = reps;
       // The last try did arrive (the answer got lost): drop the draft.
       var rd = ((store.drafts && store.drafts.replies) || {})[r.arg];
-      if (rd && rd.id && !replyDraft.saving && reps.some(function (x) { return x.id === rd.id; })) clearReply(r.arg);
+      var landed = rd && rd.id && !replyDraft.saving && reps.filter(function (x) { return x.id === rd.id; })[0];
+      if (landed && arrived(Object.assign(rd, { pid: r.arg }), B.sameWords(landed, { anon: rd.anon, body: rd.text.trim() }))) clearReply(r.arg);
       if (parseHash().name === "q" && parseHash().arg === r.arg) { if (same) patchReactions(); else rerender(); }
     }, healListener("replies", "load replies"));
   }
@@ -4105,7 +4125,8 @@
       live.postsSig = sig;
       B.posts = posts;
       keepFeed(posts);
-      if (askDraft.id && !askDraft.saving && posts.some(function (p) { return p.id === askDraft.id; })) {  // it did arrive
+      var out = askDraft.id && !askDraft.saving && posts.filter(function (p) { return p.id === askDraft.id; })[0];
+      if (out && arrived(askDraft, B.sameWords(out, Object.assign({}, askDraft, { title: askDraft.title.trim(), body: askDraft.body.trim() })))) {
         askDraft = freshAsk(); keepDrafts(); toast("Your last post did go out 💛");
         if (r.name === "ask") rerender();
       }

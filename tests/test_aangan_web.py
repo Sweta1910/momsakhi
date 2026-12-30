@@ -407,11 +407,11 @@ class TestRealModeHardening(unittest.TestCase):
         self.assertIn("Backend.getRedirectResult()", self.app)
 
     def test_reply_count_moves_with_the_reply_and_rules_allow_it(self):
-        self.assertIn("replyCount: increment(1)", self.backend)
+        self.assertIn("replyCount: increment(1), lastReply: replyRef.id", self.backend)
         self.assertIn("replyCount: increment(-1), lastGone: replyId", self.backend)
         self.assertIn("exists(r) && !existsAfter(r)", self.rules)
         self.assertIn("allow update:", self.rules)
-        self.assertIn("affectedKeys().hasOnly(['replyCount'])", self.rules)
+        self.assertIn("keys.hasOnly(['replyCount', 'lastReply'])", self.rules)
         self.assertIn("p.replyCount || 0", self.app)
         self.assertIn("match /replies/{replyId}", self.rules)
 
@@ -626,7 +626,7 @@ class TestModeration(unittest.TestCase):
 
     def test_rules_keep_existing_and_deny_by_default(self):
         self.assertIn("match /{document=**} {\n      allow read, write: if false;", self.rules)
-        self.assertIn("affectedKeys().hasOnly(['replyCount'])", self.rules)
+        self.assertIn("keys.hasOnly(['replyCount', 'lastReply'])", self.rules)
         self.assertIn("request.resource.data.get('replyCount', 0) == 0", self.rules)
         self.assertIn("request.resource.data.get('author', null) == null", self.rules)
         self.assertNotIn("allow read: if false;", self._block("match /reports/{reportId}"))
@@ -1921,7 +1921,7 @@ console.log('OK');
         posts = self.rules[self.rules.index("match /posts/{postId}"):self.rules.index("match /postAuthors/{postId}")]
         self.assertEqual(posts.count("!('uid' in request.resource.data)"), 2)  # posts + replies
         self.assertIn("keys().hasOnly(['uid', 'author', 'anon', 'circle', 'title', 'body', 'meta', 'hue', 'createdAt', 'replyCount', 'intent', 'photo'])", posts)
-        self.assertIn("keys().hasOnly(['uid', 'author', 'anon', 'body', 'hue', 'createdAt'])", posts)
+        self.assertIn("keys().hasOnly(['uid', 'author', 'anon', 'body', 'hue', 'createdAt', 'counted'])", posts)
         self.assertIn("getAfter(/databases/$(database)/documents/postAuthors/$(postId)).data.uid == request.auth.uid", posts)
         self.assertIn("getAfter(/databases/$(database)/documents/postAuthors/$(postId)/replies/$(replyId)).data.uid == request.auth.uid", posts)
         pa = self.rules[self.rules.index("match /postAuthors/{postId}"):self.rules.index("match /reports/{reportId}")]
