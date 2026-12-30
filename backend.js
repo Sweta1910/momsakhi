@@ -40,6 +40,10 @@
     removePost: null,
     deletePost: null,
     deleteReply: null,
+    newId: null,
+    // Her private lists (/userPrivate/{uid}) and "did I write this anonymous post?"
+    keepPrivate: null,
+    wroteAnon: null,
     setReaction: null,
     listenMyReactions: null,
     addFeedback: null,
@@ -139,6 +143,16 @@
   }
   // The private "who wrote this anonymous post/reply" note: exactly these keys.
   function authorRecord(uid, ts) { return { uid: uid, createdAt: ts }; }
+  // lists {blocked, hidden, saved} with [list, item, on] changes applied.
+  Backend.keptApply = function(lists, changes) {
+    var out = {};
+    ["blocked", "hidden", "saved"].forEach(function(k) { out[k] = ((lists && lists[k]) || []).slice(); });
+    changes.forEach(function(c) {
+      out[c[0]] = out[c[0]].filter(function(x) { return x !== c[1]; });
+      if (c[2]) out[c[0]].push(c[1]);
+    });
+    return out;
+  };
   Backend._postPayload = postPayload;
   Backend._replyPayload = replyPayload;
   Backend._authorRecord = authorRecord;
@@ -300,36 +314,55 @@
       // uid-free post AND /postAuthors/{postId} {uid}; rules accept each half only
       // alongside the other, so an anon post always has a (private) author record
       // and nobody can claim someone else's post. Resolves with the post's ref.
-      Backend.addPost = function(uid, authorName, isAnon, circle, title, body, meta, hue, intent, photo) {
+      // Both sends are transactions: offline they fail and say so, instead of queueing
+      // and going out later by themselves. `id` stays the same for every try of one
+      // draft; rules refuse a second create, so a try that had landed counts as sent.
+      Backend.newId = function() { return doc(collection(db, "posts")).id; };
+      function sendOnce(ref, write) {
+        return runTransaction(db, function(tx) { write(tx); return Promise.resolve(); }).then(function() { return ref; }, function(e) {
+          return getDoc(ref).catch(function() { throw e; }).then(function(s) { if (!s.exists()) throw e; return ref; });
+        });
+      }
+      Backend.addPost = function(uid, authorName, isAnon, circle, title, body, meta, hue, intent, photo, id) {
         var data = postPayload(uid, authorName, isAnon, circle, title, body, meta, hue, intent, serverTimestamp(), photo);
-        if (!data.anon) return addDoc(collection(db, "posts"), data);
-        var postRef = doc(collection(db, "posts"));
-        var batch = writeBatch(db);
-        batch.set(postRef, data);
-        batch.set(doc(db, "postAuthors", postRef.id), authorRecord(uid, serverTimestamp()));
-        return batch.commit().then(function() { return postRef; });
+        var postRef = doc(db, "posts", id || Backend.newId());
+        return sendOnce(postRef, function(tx) {
+          tx.set(postRef, data);
+          if (data.anon) tx.set(doc(db, "postAuthors", postRef.id), authorRecord(uid, serverTimestamp()));
+        });
       };
 
       // Same split for replies: anon -> uid-free reply + /postAuthors/{postId}/replies/{replyId}.
-      Backend.addReply = function(postId, uid, authorName, isAnon, body, hue) {
+      // The feed's counter moves in the same write, so it can't miss or double.
+      Backend.addReply = function(postId, uid, authorName, isAnon, body, hue, id) {
         var data = replyPayload(uid, authorName, isAnon, body, hue, serverTimestamp());
-        var write;
-        if (!data.anon) {
-          write = addDoc(collection(db, "posts/" + postId + "/replies"), data);
-        } else {
-          var replyRef = doc(collection(db, "posts/" + postId + "/replies"));
-          var batch = writeBatch(db);
-          batch.set(replyRef, data);
-          batch.set(doc(db, "postAuthors", postId, "replies", replyRef.id), authorRecord(uid, serverTimestamp()));
-          write = batch.commit().then(function() { return replyRef; });
-        }
-        return write.then(function(ref) {
-          // Best-effort counter for the feed; rules only allow +1 on replyCount.
-          updateDoc(doc(db, "posts", postId), { replyCount: increment(1) }).catch(function(e) {
-            console.warn("replyCount bump failed (reply itself was saved)", e);
-          });
-          return ref;
+        var replyRef = doc(db, "posts", postId, "replies", id || Backend.newId());
+        return sendOnce(replyRef, function(tx) {
+          tx.set(replyRef, data);
+          if (data.anon) tx.set(doc(db, "postAuthors", postId, "replies", replyRef.id), authorRecord(uid, serverTimestamp()));
+          tx.update(doc(db, "posts", postId), { replyCount: increment(1) });
         });
+      };
+
+      // Applies her changes to /userPrivate/{uid} (owner-only in rules) and resolves with
+      // what it now holds. A transaction, so two phones can't undo each other. The rules
+      // cap each list at 2000; the oldest go first.
+      Backend.keepPrivate = function(uid, changes) {
+        var ref = doc(db, "userPrivate", uid);
+        return runTransaction(db, function(tx) {
+          return tx.get(ref).then(function(s) {
+            var out = Backend.keptApply(s.exists() ? s.data() : null, changes);
+            for (var k in out) out[k] = out[k].slice(-2000);
+            if (changes.length) tx.set(ref, out);
+            return out;
+          });
+        });
+      };
+      // Rules answer only the author (or a moderator); anyone else is refused.
+      Backend.wroteAnon = function(uid, postId, replyId) {
+        return getDoc(replyId ? doc(db, "postAuthors", postId, "replies", replyId) : doc(db, "postAuthors", postId)).then(function(s) {
+          return s.exists() && s.data().uid === uid;
+        }, function(e) { if (e && e.code === "permission-denied") return false; throw e; });
       };
 
       Backend.updatePost = function(postId, title, body) {
@@ -604,15 +637,17 @@
         });
       };
       // Author (or moderator) "Delete reply": the reply and, if anonymous, its
-      // private author record. replyCount only ever counts up (rules), so it stays.
+      // private author record. The feed's count goes down in the same write; lastGone
+      // names the deleted reply, which is how the rules know the -1 is real.
       Backend.deleteReply = function(postId, replyId, anon) {
-        var ref = doc(db, "posts", postId, "replies", replyId);
-        return getDoc(ref).then(function(snap) {
-          if (!snap.exists()) return;
-          var batch = writeBatch(db);
-          batch.delete(ref);
-          if ((anon || (snap.data() || {}).anon === true)) batch.delete(doc(db, "postAuthors", postId, "replies", replyId));
-          return batch.commit();
+        var ref = doc(db, "posts", postId, "replies", replyId), post = doc(db, "posts", postId);
+        return runTransaction(db, function(tx) {
+          return Promise.all([tx.get(ref), tx.get(post)]).then(function(s) {
+            if (!s[0].exists()) return;
+            tx.delete(ref);
+            if (anon || s[0].data().anon === true) tx.delete(doc(db, "postAuthors", postId, "replies", replyId));
+            if (s[1].exists() && s[1].data().replyCount > 0) tx.update(post, { replyCount: increment(-1), lastGone: replyId });
+          });
         });
       };
 

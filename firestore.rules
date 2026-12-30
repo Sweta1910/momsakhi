@@ -181,6 +181,18 @@ service cloud.firestore {
                             request.resource.data.get('fcmTokens', []).size() <= 10;
     }
 
+    // Her own lists (2026-12-30): author names she blocked from a post, ids of posts she
+    // hid or saved. Only her account can read or write it: not other moms, not
+    // moderators. It never says which anonymous posts are hers; /postAuthors does that.
+    match /userPrivate/{uid} {
+      function okList(k) { return request.resource.data[k] is list && request.resource.data[k].size() <= 2000; }
+      allow read: if request.auth != null && request.auth.uid == uid;
+      allow create, update: if request.auth != null && request.auth.uid == uid &&
+                            request.resource.data.keys().hasOnly(['blocked', 'hidden', 'saved']) &&
+                            request.resource.data.keys().hasAll(['blocked', 'hidden', 'saved']) &&
+                            okList('blocked') && okList('hidden') && okList('saved');
+    }
+
     match /profiles/{uid} {
       allow read: if (request.auth != null && request.auth.uid == uid && isMember()) || isModerator();
       allow write: if request.auth != null && request.auth.uid == uid && isMember();
@@ -220,6 +232,17 @@ service cloud.firestore {
                     counterMoved(resource.data, -1);
     }
     
+    // The feed's reply count goes down by one only together with a reply that is really
+    // deleted in the same write (that delete has its own rule: author or moderator).
+    function replyGone(postId) {
+      let d = request.resource.data;
+      let r = /databases/$(database)/documents/posts/$(postId)/replies/$(d.lastGone);
+      return d.diff(resource.data).affectedKeys().hasOnly(['replyCount', 'lastGone']) &&
+             d.lastGone is string && d.lastGone.matches('^[A-Za-z0-9]{1,40}$') &&
+             resource.data.replyCount > 0 && d.replyCount == resource.data.replyCount - 1 &&
+             exists(r) && !existsAfter(r);
+    }
+
     // Every read and write below needs isMember() (2026-10-14 open beta: any
     // Google-signed-in mom; signed-out visitors are still denied).
     match /posts/{postId} {
@@ -258,7 +281,7 @@ service cloud.firestore {
       allow update: if isMember() && ((
                     request.resource.data.diff(resource.data).affectedKeys().hasOnly(['replyCount']) &&
                     request.resource.data.replyCount == resource.data.get('replyCount', 0) + 1) ||
-                    reactionBump(postId) ||
+                    reactionBump(postId) || replyGone(postId) ||
                     (
                       (isModerator() || resource.data.get('uid', null) == request.auth.uid || isAnonAuthor(/databases/$(database)/documents/postAuthors/$(postId))) &&
                       request.resource.data.diff(resource.data).affectedKeys().hasOnly(['body', 'title', 'editedAt', 'photo']) &&

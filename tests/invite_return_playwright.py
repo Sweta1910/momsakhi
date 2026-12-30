@@ -36,6 +36,8 @@ STUB = """
   B.getProfile = function (uid) { return Promise.resolve(profiles[uid] || (window.__seedProfile ? { nickname: "Test", city: "Pune" } : null)); };
   B.saveProfile = function (uid, doc) { profiles[uid] = doc; return Promise.resolve(); };
   B.getPost = function () { return Promise.resolve(null); };
+  B.keptApply = function (l) { return l; };
+  B.keepPrivate = function () { return Promise.resolve({ blocked: [], hidden: [], saved: [] }); };
   B.checkModerator = function () { return Promise.resolve(false); };
   B.getPushPref = function () { return Promise.resolve({ notifyNewPosts: false, notifyReplies: false }); };
   window.Backend = new Proxy(B, { get: function (t, k) { return k in t ? t[k] : (typeof k === "string" ? F() : undefined); },

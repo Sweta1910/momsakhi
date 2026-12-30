@@ -406,8 +406,10 @@ class TestRealModeHardening(unittest.TestCase):
         self.assertIn("fbGetRedirectResult(auth)", self.backend)
         self.assertIn("Backend.getRedirectResult()", self.app)
 
-    def test_reply_count_increment_allowed_by_rules(self):
+    def test_reply_count_moves_with_the_reply_and_rules_allow_it(self):
         self.assertIn("replyCount: increment(1)", self.backend)
+        self.assertIn("replyCount: increment(-1), lastGone: replyId", self.backend)
+        self.assertIn("exists(r) && !existsAfter(r)", self.rules)
         self.assertIn("allow update:", self.rules)
         self.assertIn("affectedKeys().hasOnly(['replyCount'])", self.rules)
         self.assertIn("p.replyCount || 0", self.app)
@@ -1906,13 +1908,13 @@ console.log(JSON.stringify(Object.keys(named).sort()));
 console.log('OK');
 """ % WEB_DIR)
 
-    def test_backend_anon_writes_author_record_in_same_batch(self):
+    def test_backend_anon_writes_author_record_in_same_transaction(self):
         i = self.backend.index("Backend.addPost = function")
         body = self.backend[i:self.backend.index("Backend.addReport = function")]
-        self.assertIn("if (!data.anon) return addDoc(collection(db, \"posts\"), data);", body)
-        self.assertIn('batch.set(doc(db, "postAuthors", postRef.id), authorRecord(uid, serverTimestamp()));', body)
-        self.assertIn('batch.set(doc(db, "postAuthors", postId, "replies", replyRef.id), authorRecord(uid, serverTimestamp()));', body)
-        self.assertEqual(body.count("batch.commit()"), 2)
+        self.assertIn('if (data.anon) tx.set(doc(db, "postAuthors", postRef.id), authorRecord(uid, serverTimestamp()));', body)
+        self.assertIn('if (data.anon) tx.set(doc(db, "postAuthors", postId, "replies", replyRef.id), authorRecord(uid, serverTimestamp()));', body)
+        self.assertEqual(body.count("return sendOnce("), 2)
+        self.assertNotIn("addDoc(", body)  # nothing that queues offline and sends itself later
         self.assertNotIn("uid: uid,", body)  # uid is added only for named posts, inside postPayload
 
     def test_rules_anon_has_no_uid_and_private_author_record(self):
@@ -2439,9 +2441,9 @@ class TestPostTypesTipsKidCirclesAnon(unittest.TestCase):
         self.assertIn("allow read: if isMember();", posts.split("allow create")[0])
         self.assertIn("return request.auth != null;", self.rules.split("function isMember()")[1][:80])
 
-    def test_attached_photo_is_saved_and_rules_cap_it_at_330000(self):
+    def test_attached_photo_is_sent_with_the_post_and_rules_cap_it_at_330000(self):
         # The bug: the photo only lived on the optimistic local copy and vanished.
-        self.assertIn("askDraft.intent, askDraft.photo).then(", self.app)
+        self.assertIn("askDraft.intent, askDraft.photo, askDraft.id).then(", self.app)
         self.assertEqual(self.rules.count("photo[0:23] == 'data:image/jpeg;base64,'"), 2)  # create and edit
         self.assertEqual(self.rules.count("photo.size() <= 330000"), 2)
         self.assertIn("var PHOTO_MAX = 300000;", self.app)

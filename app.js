@@ -51,6 +51,8 @@
       blocked: [],        // author nicknames / mom ids blocked
       joined: {},         // circleId -> true
       saved: {},          // postId -> true (bookmarked posts)
+      keptBase: null,     // blocked, hidden and saved as her account last had them (syncKept)
+      drafts: {},         // unsent words: {ask, replies: {postId: ...}} (keepDrafts)
       customEvents: []    // user-created meetups
     };
   }
@@ -92,6 +94,81 @@
   // rules are the real gate). Reset on every auth change by syncModerator().
   var modState = { isMod: false, reports: [], unsub: null, postCache: {}, fetching: {}, feedback: [], unsubFb: null, invites: [], unsubInv: null };
   function save() { try { localStorage.setItem(STORE_KEY, JSON.stringify(store)); } catch (e) { /* ignore */ } }
+
+  // ---- Who she blocked, what she hid and saved: in her own /userPrivate/{uid} doc,
+  // which only her account can open, so they survive signing out and a new phone. The
+  // phone's copy is what the app reads; what changed since keptBase is sent up, so a
+  // phone that has never synced carries over all it has.
+  var KEPT = ["blocked", "hidden", "saved"];
+  function freshKept(uid) { return { uid: uid, busy: null, timer: null, wait: false }; }
+  var kept = freshKept(null);
+  function keptNow() { return { blocked: store.blocked.slice(), hidden: store.hidden.slice(), saved: Object.keys(store.saved).filter(isSaved) }; }
+  function keptChanges(from, to) {
+    var ops = [];
+    KEPT.forEach(function (k) {
+      var a = (from && from[k]) || [], b = to[k];
+      a.forEach(function (x) { if (b.indexOf(x) < 0) ops.push([k, x, false]); });
+      b.forEach(function (x) { if (a.indexOf(x) < 0) ops.push([k, x, true]); });
+    });
+    return ops;
+  }
+  // Resolves true once her account has everything this phone has.
+  function syncKept() {
+    var B = window.Backend, u = B && B.user;
+    if (!isRealMode() || !u || !B.keepPrivate) return Promise.resolve(true);
+    if (kept.uid !== u.uid) { clearTimeout(kept.timer); kept = freshKept(u.uid); }
+    if (kept.busy) return kept.busy;
+    var mine = kept, sent = keptNow(), end = function () {
+      mine.busy = null;
+      var held = mine.wait; mine.wait = false;
+      return held;
+    };
+    clearTimeout(mine.timer);
+    // Signing in on a phone that has nothing of hers: hold the feed (4 s at most) rather
+    // than show a mom she blocked.
+    if (!store.keptBase && !keptChanges(null, sent).length) { mine.wait = true; setTimeout(function () { if (mine.wait) { mine.wait = false; rerenderIdle(); } }, 4000); }
+    mine.busy = B.keepPrivate(u.uid, keptChanges(store.keptBase, sent)).then(function (got) {
+      var held = end();
+      if (kept !== mine || !B.user || B.user.uid !== mine.uid) return false;
+      store.keptBase = got;
+      var now = keptNow(), since = keptChanges(sent, now), next = B.keptApply(got, since);
+      store.blocked = next.blocked; store.hidden = next.hidden; store.saved = {};
+      next.saved.forEach(function (id) { store.saved[id] = true; });
+      save();
+      if (held || keptChanges(now, next).length) rerenderIdle();
+      return since.length ? syncKept() : true;
+    }, function (e) {
+      console.warn("MomSakhi: blocked, hidden and saved not synced yet", e);
+      if (end()) rerenderIdle();
+      if (kept === mine) mine.timer = setTimeout(syncKept, 30000);
+      return false;
+    });
+    return mine.busy;
+  }
+  // Never redraw under her fingers.
+  function rerenderIdle() { var a = document.activeElement; if (!a || !/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) rerender(); }
+  // Another mom's phone copy must not reach this one, on screen or in her account.
+  function claimStore(u) { if (store.memberUid && store.memberUid !== u.uid) { store = freshStore(); dropDrafts(); } }
+
+  // An anonymous post carries no uid, so ask the private author record (readable only by
+  // its author and moderators) whether it is hers, then open the menu. True = wait.
+  var notMine = {};
+  function checkingAnon(key, el) {
+    var B = window.Backend, u = B.user, k = u && u.uid + key, at = location.hash;
+    if (!isRealMode() || !u || !B.wroteAnon || modState.isMod || (store.myAnon && store.myAnon[key]) || notMine[k]) return false;
+    var id = key.split("_");
+    el.disabled = true;
+    Promise.race([B.wroteAnon(u.uid, id[0], id[1]), new Promise(function (r, no) { setTimeout(no, 3000); })]).then(function (hers) {
+      if (B.user !== u) return;
+      if (hers) { store.myAnon[key] = true; save(); } else notMine[k] = true;
+      return true;
+    }, function () { notMine[k] = true; return false; }).then(function (sure) {
+      el.disabled = false;
+      if (B.user === u && location.hash === at) onClick({ target: el });
+      if (!sure) delete notMine[k];  // no answer: ask again next time
+    });
+    return true;
+  }
 
   // ------------------------------------------------- closed beta: invite codes
   // 2026-10-14 OPEN BETA: the gate below is switched off (gateOn() is always
@@ -322,6 +399,7 @@
   // snapshot. Signed out, Backend.posts is [] so the saved feed is never shown.
   function feedNow() {
     var B = window.Backend;
+    if (kept.wait) return null;
     if (B.posts) return B.posts;
     return store.memberUid && (!B.user || B.user.uid === store.memberUid) ? cachedFeed() : null;
   }
@@ -1210,7 +1288,35 @@
       '<div class="feed">' + (posts.length ? posts.map(function (p) { return postCard(p); }).join("") : emptyState("🌱", "Be the first to post here", "Your question could help another mom feel less alone.")) + "</div></div>" };
   };
 
-  var askDraft = { circle: null, title: "", body: "", anon: null, nudge: null, intent: null, photo: null };
+  function freshAsk() { return { circle: null, title: "", body: "", anon: null, nudge: null, intent: null, photo: null, id: null }; }
+  // Unsent words stay on this phone, inside her own store, until sent or signed out.
+  // They are never sent by themselves. id is the post's id from the first try on: the
+  // rules let one id be written once, so trying again can't post twice.
+  var askDraft = Object.assign(freshAsk(), store.drafts && store.drafts.ask), draftSig = JSON.stringify(store.drafts || {}), meetDraft = {};
+  function keepDrafts() {
+    var a = askDraft, r = replyDraft, d = {}, replies = Object.assign({}, store.drafts && store.drafts.replies);
+    if (a.title.trim() || a.body.trim() || a.photo) d.ask = { circle: a.circle, title: a.title, body: a.body, anon: a.anon, intent: a.intent, photo: a.photo, id: a.id };
+    else a.id = null;  // wiped clean: what she types next is a new post
+    if (r.pid && r.text.trim()) replies[r.pid] = { text: r.text, anon: r.anon, id: r.id }; else { r.id = null; delete replies[r.pid]; }
+    if (Object.keys(replies).length) d.replies = replies;
+    var sig = JSON.stringify(d);
+    if (sig === draftSig) return;
+    draftSig = sig; store.drafts = d; save();
+  }
+  function clearReply(pid) {
+    if (replyDraft.pid === pid) { replyDraft.saving = false; replyDraft.text = ""; replyDraft.nudge = null; replyDraft.id = null; }
+    else if (store.drafts && store.drafts.replies) delete store.drafts.replies[pid];
+    draftSig = null; keepDrafts();
+  }
+  function notSent(what, btn) {
+    return function (e) {
+      if (!/unavailable|deadline|offline/.test(errCode(e))) { failToast(what, btn)(e); return; }
+      console.warn("MomSakhi: not sent", e);
+      if (btn) btn.disabled = false;
+      rerenderIdle();
+      toast("Not sent. Your words are saved on this phone. Tap again when you have signal.");
+    };
+  }
   V.ask = function (circleId) {
     if (circleId && circle(circleId)) askDraft.circle = circleId;
     if (askDraft.anon === null) askDraft.anon = store.profile.anonByDefault;
@@ -1271,7 +1377,7 @@
         '</button><span class="title">Community</span></div><div style="text-align:center;padding:40px 20px;color:var(--text-muted)">Opening post...</div></div>' };
     }
     if (!p) return V.home();
-    if (replyDraft.pid !== id) replyDraft = { pid: id, text: "", anon: false, nudge: null };
+    if (replyDraft.pid !== id) replyDraft = Object.assign({ pid: id, text: "", anon: false, nudge: null, id: null }, ((store.drafts && store.drafts.replies) || {})[id]);
     var c = p.circle ? circle(p.circle) : null;
     var ans = answersFor(p).slice().sort(function (a, b) { return (b.expert ? 1 : 0) - (a.expert ? 1 : 0); });
     var list = ans.map(function (a) {
@@ -1619,6 +1725,7 @@
   function ymd(d) { return d.getFullYear() + "-" + ("0" + (d.getMonth() + 1)).slice(-2) + "-" + ("0" + d.getDate()).slice(-2); }
   function openHostSheet() {
     var tz = ""; try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone || ""; } catch (e) { /* old browser */ }
+    var typed = meetDraft;
     var now = new Date(), last = new Date(now.getTime() + (MEET_MAX_DAYS - 1) * 864e5);
     openSheet('<h3>Host a meetup</h3><p class="muted">In ' + esc(store.city) + '. Small and casual is perfect.</p><div style="display:grid;gap:12px;margin-top:12px;text-align:left" id="meet-form">' +
       '<div class="field"><label for="meet-title">Title</label><input class="input" id="meet-title" placeholder="e.g. Chai &amp; stroller walk" maxlength="80"></div>' +
@@ -1628,10 +1735,11 @@
       '<div class="field"><label for="meet-desc">Short description</label><textarea class="input" id="meet-desc" placeholder="What to bring? What ages?" maxlength="600" style="min-height:70px"></textarea></div>' +
       '<p class="tiny" id="meet-host-note" style="padding:10px 12px;border-radius:12px;background:var(--teal-soft)">Signed-in moms will see your nickname, <b>' + esc(store.profile.nickname) + "</b>, as the host. We never link it to your anonymous posts. Please don't repeat details from those here.</p>" +
       '<button class="btn btn-primary btn-block" data-act="meet-save" id="meet-save">Publish meetup</button><button class="btn btn-ghost btn-block" data-act="sheet-close">Not now</button></div>');
+    Object.keys(typed).forEach(function (id) { $("#" + id).value = typed[id]; });
   }
-  // Posting with no signal waits for the network; tell her after 5 s instead of nothing.
+  // Posting on a bad line can take a while; tell her after 5 s instead of nothing.
   function slowNote() {
-    var t = setTimeout(function () { toast("Not sent yet. Check your connection and keep the app open."); }, 5000);
+    var t = setTimeout(function () { toast("Not sent yet. Check your connection \u2014 still trying."); }, 5000);
     return function () { clearTimeout(t); };
   }
   // Success is only ever announced from the server's answer. Offline, Firestore
@@ -1653,7 +1761,7 @@
     var tz = "UTC"; try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone || tz; } catch (e) { /* old browser */ }
     busy(el);
     meetWrite(window.Backend.addMeetup(myUid(), { host: cleanNick(store.profile.nickname) || "Mom", title: title, place: place, desc: v("#meet-desc"), city: store.city, cityKey: cityKey(store.city), tz: tz, startsAt: at }),
-      "publish your meetup", el, function () { meetupsSeg = "all"; if ($("#meet-form")) closeSheet(); go("#meetups"); toast("Your meetup is live 🌼"); });
+      "publish your meetup", el, function () { meetDraft = {}; meetupsSeg = "all"; if ($("#meet-form")) closeSheet(); go("#meetups"); toast("Your meetup is live 🌼"); });
   }
   function meetAct(act, id, el) {
     var B = window.Backend, m = meetById(id);
@@ -2434,6 +2542,7 @@
       }
     }
     if (r.name !== "q") opened = null;
+    keepDrafts();
     var view = V[r.name] || V.home;
     var out = view(r.arg);
     var screen = $("#screen");
@@ -2571,8 +2680,10 @@
   var fbDraft = freshFeedback();
   // Signed out: nothing she typed but didn't send may show for the next mom on this phone.
   function dropDrafts() {
-    askDraft = { circle: null, title: "", body: "", anon: null, nudge: null, intent: null, photo: null };
+    askDraft = freshAsk(); meetDraft = {};
     replyDraft = { pid: null, text: "", anon: null, nudge: null };
+    if (store.drafts && Object.keys(store.drafts).length) { store.drafts = {}; save(); }
+    draftSig = "{}";
     fbDraft = freshFeedback();
     closeSheet(); $("#sheet").innerHTML = "";
   }
@@ -2653,6 +2764,7 @@
    */
   // Shared by the popup path and the redirect path (getRedirectResult on load).
   function afterGoogleSignIn(u) {
+    claimStore(u);
     store.authMethod = "google";
     store.verify.google = true;
     var firstName = u.displayName ? (u.displayName.split(" ")[0] || u.displayName) : "Mom";
@@ -3149,9 +3261,11 @@
           if (!window.Backend.user) { toast("Please sign in to post"); go("#welcome"); break; }
           if (askDraft.saving) break;
           askDraft.saving = true; busy(el);
-          var sent = slowNote();
-          window.Backend.addPost(window.Backend.user.uid, authorName, isAnon, cId, askDraft.title.trim(), askDraft.body.trim(), meta, D.me.hue, askDraft.intent, askDraft.photo).then(function(docRef) {
+          askDraft.id = askDraft.id || window.Backend.newId(); keepDrafts();
+          var sent = slowNote(), poster = window.Backend.user.uid;
+          window.Backend.addPost(window.Backend.user.uid, authorName, isAnon, cId, askDraft.title.trim(), askDraft.body.trim(), meta, D.me.hue, askDraft.intent, askDraft.photo, askDraft.id).then(function(docRef) {
             sent();
+            if (!window.Backend.user || window.Backend.user.uid !== poster) return;  // signed out meanwhile
             store.myAnon = store.myAnon || {};
             if (isAnon) { store.myAnon[docRef.id] = true; save(); }
             if (window.Backend.posts) {
@@ -3174,9 +3288,9 @@
               var exists = window.Backend.posts.some(function(p) { return p.id === docRef.id; });
               if (!exists) window.Backend.posts.unshift(optimisticPost);
             }
-            askDraft = { circle: null, title: "", body: "", anon: null, nudge: null, intent: null, photo: null };
+            askDraft = freshAsk(); keepDrafts();
             go("#q/" + docRef.id); toast("Posted to " + cn + " 💛");
-          }).catch(function (e) { sent(); askDraft.saving = false; failToast("post", el)(e); });
+          }).catch(function (e) { sent(); askDraft.saving = false; notSent("post", el)(e); });
           break;
         }
 
@@ -3185,7 +3299,7 @@
           photo: askDraft.photo,
           reactions: { hug: 0, been: 0, helpful: 0 }, answers: [] };
         store.posts.unshift(p); save();
-        askDraft = { circle: null, title: "", body: "", anon: null, nudge: null, intent: null, photo: null };
+        askDraft = freshAsk();
         go("#q/" + p.id); toast("Posted to " + cn + " 💛"); break;
       }
       case "kind-use": {
@@ -3236,9 +3350,11 @@
           if (!window.Backend.user) { toast("Please sign in to reply"); go("#welcome"); break; }
           if (replyDraft.saving) break;
           replyDraft.saving = true; busy(el);
-          var rAnon = !!replyDraft.anon, replied = slowNote();
-          window.Backend.addReply(pid, window.Backend.user.uid, rAnon ? null : store.profile.nickname, rAnon, txt, D.me.hue).then(function (docRef) {
+          replyDraft.id = replyDraft.id || window.Backend.newId(); keepDrafts();
+          var rAnon = !!replyDraft.anon, replied = slowNote(), replier = window.Backend.user.uid, sending = replyDraft;
+          window.Backend.addReply(pid, window.Backend.user.uid, rAnon ? null : store.profile.nickname, rAnon, txt, D.me.hue, replyDraft.id).then(function (docRef) {
             replied();
+            if (!window.Backend.user || window.Backend.user.uid !== replier) return;
             store.myAnon = store.myAnon || {};
             if (rAnon) { store.myAnon[pid + "_" + docRef.id] = true; save(); }
             if (window.Backend._currentReplies) {
@@ -3252,13 +3368,13 @@
                 uid: rAnon ? undefined : window.Backend.user.uid,
                 reactions: { hug: 0, been: 0, helpful: 0 }
               };
-              var exists = window.Backend._currentReplies.some(function(r) { return r.id === docRef.id; });
+              var exists = parseHash().arg !== pid || window.Backend._currentReplies.some(function(r) { return r.id === docRef.id; });
               if (!exists) window.Backend._currentReplies.push(optimisticReply);
             }
-            replyDraft.saving = false; replyDraft.text = ""; replyDraft.nudge = null; rerender();
+            clearReply(pid); rerender();
             setTimeout(function () { var s = $("#screen"); s.scrollTop = s.scrollHeight; }, 30);
             toast("Reply posted 💛");
-          }).catch(function (e) { replied(); replyDraft.saving = false; failToast("post your reply", el)(e); });
+          }).catch(function (e) { replied(); sending.saving = false; notSent("post your reply", el)(e); });
           break;
         }
         (store.answers[pid] = store.answers[pid] || []).push({ id: "ua" + Date.now(), anon: replyDraft.anon, author: replyDraft.anon ? null : store.profile.nickname, hue: D.me.hue, time: "now", body: txt, reactions: {} });
@@ -3268,7 +3384,7 @@
       }
       case "post-menu": {
         var pp = post(id);
-        if (!pp) break;
+        if (!pp || (pp.anon && checkingAnon(id, el))) break;
         var B = window.Backend;
         var isMine = false;
         if (!isRealMode()) {
@@ -3332,7 +3448,7 @@
         var rid = el.getAttribute("data-id");
         var p = post(pid);
         var ans = p ? answersFor(p).filter(function(a) { return a.id === rid; })[0] : null;
-        if (!ans) break;
+        if (!ans || (ans.anon && checkingAnon(pid + "_" + rid, el))) break;
         var au = ans.author;
         var B = window.Backend;
         var isMine = false;
@@ -3523,17 +3639,24 @@
            // Leaving Nearby can take 5 s on a poor connection: say so, and take one tap only.
            var left = true;
            busy(el); (el.querySelector(".grow") || el).textContent = "Signing out\u2026";
-           leaveNearby().then(function (ok) { left = ok; return window.Backend.signOut(); }).then(function() {
-             localStorage.removeItem(STORE_KEY); store = freshStore();
+           // Signing out clears this phone, so her account must have the lists first.
+           var safe = !keptChanges(store.keptBase, keptNow()).length ? Promise.resolve(true)
+             : Promise.race([syncKept(), new Promise(function (res) { setTimeout(function () { res(false); }, 5000); })]);
+           safe.then(function (ok) {
+             if (!ok && !window.confirm("We couldn't save who you blocked and the posts you hid or saved. If you sign out now, that list is lost. Sign out anyway?")) { rerender(); return "stay"; }
+             return leaveNearby().then(function (ok) { left = ok; return window.Backend.signOut(); });
+           }).then(function(r) {
+             if (r === "stay") return;
+             localStorage.removeItem(STORE_KEY); store = freshStore(); dropDrafts();
              go("#welcome"); toast(left ? "Signed out" : "Signed out, but you're still in Nearby");
            }).catch(function (e) { rerender(); failToast("sign you out", null)(e); });
         }
         break;
-      case "hide-post": store.hidden.push(id); save(); closeSheet(); go("#home"); toast("Post hidden"); break;
+      case "hide-post": store.hidden.push(id); save(); syncKept(); closeSheet(); go("#home"); toast("Post hidden"); break;
       case "block": {
         var who = el.getAttribute("data-who"), nm = el.getAttribute("data-name");
         if (store.blocked.indexOf(who) < 0) store.blocked.push(who);
-        save(); closeSheet(); rerender(); toast(nm + " is blocked"); break;
+        save(); syncKept(); closeSheet(); rerender(); toast(nm + " is blocked"); break;
       }
       case "blocked-list": {
         var bl = store.blocked.map(function (b) { var bm = mom(b); var n2 = bm ? bm.nickname : b;
@@ -3542,7 +3665,7 @@
         openSheet('<h3>Blocked moms</h3><p class="muted">' + (isRealMode() ? "You won\'t see their posts, replies or Nearby entry, except posts they make anonymously. They can still see yours." : "Blocked moms can\'t see you, message you, or reply to you.") + '</p><div class="sheet-list">' + (bl || '<p class="tiny" style="padding:10px 4px">No one blocked. 🌿</p>') + '<button class="sheet-item" data-act="sheet-close">' + icon("close") + "<span>Close</span></button></div>");
         break;
       }
-      case "unblock": store.blocked.splice(store.blocked.indexOf(el.getAttribute("data-who")), 1); save(); closeSheet(); rerender(); toast("Unblocked"); break;
+      case "unblock": store.blocked.splice(store.blocked.indexOf(el.getAttribute("data-who")), 1); save(); syncKept(); closeSheet(); rerender(); toast("Unblocked"); break;
       case "guidelines":
         openSheet('<h3>Our promise to each other</h3><div class="sheet-list" style="gap:10px;font-size:14px">' +
           ["💛 Assume every mom is doing her best.", "🙅🏽‍♀️ No shaming — feeding, sleep, work, culture or choices.", "🔒 What's shared here stays here.", "🩺 Advice isn't a diagnosis. Experts are badged.", "🚩 Report anything that feels off. We act within 24h."].map(function (g) { return '<div class="card" style="padding:12px 14px">' + g + "</div>"; }).join("") +
@@ -3596,7 +3719,7 @@
           store.saved[id] = true;
           toast("Post saved to bookmarks ⭐");
         }
-        save();
+        save(); syncKept();
         rerender();
         break;
       }
@@ -3730,6 +3853,7 @@
     }
   }
   function onInput(e) {
+    if (e.target.closest("#meet-form")) meetDraft[e.target.id] = e.target.value;  // Back closes the form
     var k = e.target.getAttribute("data-input");
     if (!k) return;
     var v = e.target.value;
@@ -3758,6 +3882,7 @@
       replyDraft.text = v;
       e.target.style.height = "auto"; e.target.style.height = Math.min(120, e.target.scrollHeight) + "px";
     }
+    keepDrafts();
   }
   function onKey(e) {
     if (e.key === "Escape") closeSheet();
@@ -3829,7 +3954,7 @@
     hiddenAt = 0;
     var B = window.Backend;
     if (B && B.isReal && B.user && (away >= 3000 || (e && e.persisted))) {
-      syncPosts(true); syncNearby(true);
+      syncPosts(true); syncNearby(true); syncKept();
       if (parseHash().name === "q") syncReplies();
       return;
     }
@@ -3838,6 +3963,7 @@
   function reviveListeners() {
     var B = window.Backend;
     if (!B || !B.isReal || !B.user) return;
+    if (keptChanges(store.keptBase, keptNow()).length) syncKept();
     if (live.postsDead) syncPosts();
     if (live.repliesDead) syncReplies();
     if (live.marksDead) syncMarks();
@@ -3867,6 +3993,9 @@
       var sig = contentSig(reps), same = sig === live.repliesSig;
       live.repliesSig = sig;
       B._currentReplies = reps;
+      // The last try did arrive (the answer got lost): drop the draft.
+      var rd = ((store.drafts && store.drafts.replies) || {})[r.arg];
+      if (rd && rd.id && !replyDraft.saving && reps.some(function (x) { return x.id === rd.id; })) clearReply(r.arg);
       if (parseHash().name === "q" && parseHash().arg === r.arg) { if (same) patchReactions(); else rerender(); }
     }, healListener("replies", "load replies"));
   }
@@ -3976,6 +4105,10 @@
       live.postsSig = sig;
       B.posts = posts;
       keepFeed(posts);
+      if (askDraft.id && !askDraft.saving && posts.some(function (p) { return p.id === askDraft.id; })) {  // it did arrive
+        askDraft = freshAsk(); keepDrafts(); toast("Your last post did go out 💛");
+        if (r.name === "ask") rerender();
+      }
       // On #q only re-render when the post first shows up (direct link / just
       // posted); otherwise a feed update would wipe focus while she types a reply.
       // A reactions-only change (same sig) never re-renders: patchReactions().
@@ -4074,6 +4207,7 @@
           window.Backend.onAuth(function(u) {
             window.Backend.user = u;
             authKnown = true;
+            if (u) { claimStore(u); syncKept(); } else { clearTimeout(kept.timer); kept = freshKept(null); }
             // Mirror the saved push choice so the Me toggle matches every device.
             if (u && window.Backend.getPushPref) window.Backend.getPushPref(u.uid).then(function (pp) {
               if (store.notifyNewPosts !== pp.notifyNewPosts || store.notifyReplies !== pp.notifyReplies) {

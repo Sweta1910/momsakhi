@@ -80,7 +80,7 @@ export function writeBatch() {
 // S.failWrites = "<code>" makes transactions fail the way a denied/offline one does.
 export function runTransaction(db, fn) {
   if (S.failWrites) return Promise.reject(Object.assign(new Error(S.failWrites), { code: S.failWrites }));
-  const b = writeBatch(), tx = { get: (r) => getDoc(r), set: (r, d, o) => { b.set(r, d, o); return tx; }, delete: (r) => { b.delete(r); return tx; } };
+  const b = writeBatch(), tx = { get: (r) => getDoc(r), set: (r, d, o) => { b.set(r, d, o); return tx; }, update: (r, d) => { b.update(r, d); return tx; }, delete: (r) => { b.delete(r); return tx; } };
   return Promise.resolve(fn(tx)).then((v) => b.commit().then(() => v));
 }
 export function onSnapshot(r, opts, cb) {

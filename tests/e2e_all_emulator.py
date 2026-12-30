@@ -38,7 +38,7 @@ from screenshots import _free_port
 
 APP = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 TOOLS = "/Users/ritu/lean-jarvis/state/tmp/firebase-emulator"
-LIVE = "15aa12b"
+LIVE = "8f7208e"
 SDK = "https://www.gstatic.com/firebasejs/10.4.0/"
 UA = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 LIMIT = 27  # the board stops a check at 30 s
@@ -303,7 +303,7 @@ def readable(uid, posts, others):
             take(get(uid, q + p))
             take(c.query(uid, "replies", parent="/" + q + p))
     for o in others:
-        for q in ("profiles/", "users/", "nearby/", "members/", "waitlist/", "moderators/"):
+        for q in ("userPrivate/", "profiles/", "users/", "nearby/", "members/", "waitlist/", "moderators/"):
             take(get(uid, q + o))
         take(c.query(uid, "marks", parent="/userReactions/" + o))
         take(c.query(uid, "moms", parent="/chatPrivate/" + o))
