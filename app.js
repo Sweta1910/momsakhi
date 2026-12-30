@@ -30,7 +30,7 @@
       // Free-text city, optional ("" = not set). Only the meetup features (Meetups
       // tab + Nearby moms) need it; everything else works without. See cityGate().
       city: "",
-      profile: { nickname: D.me.nickname, fullName: "", email: "", anonByDefault: true, stages: ["Toddler"], langs: ["English", "Hindi"] },
+      profile: { nickname: D.me.nickname, fullName: "", email: "", anonByDefault: true, stages: [], langs: [] },
       verify: { phone: false, google: false },
       authMethod: null,
       nearbyOn: false,
@@ -1587,7 +1587,8 @@
       '<p class="muted" style="padding:0 18px 14px;margin-top:-6px;font-size:14px">Small, mom-hosted, in public places in ' + esc(store.city) + ".</p>" +
       (wait ? "" : '<div class="seg">' + seg("all", "Upcoming") + seg("going", "Going (" + mine.length + ")") + "</div>") +
       '<div class="events" id="meetups-live">' + (wait || cards || empty) + "</div>" +
-      '<div class="card host-cta"><span style="font-size:28px">🪔</span><div class="grow"><b>Host a meetup</b><span>Stroller walk, chai morning, toy swap — you pick.</span></div><button class="btn btn-ghost btn-sm" data-act="create-meetup" id="host-meetup-btn">Start</button></div></div>' };
+      // Shown only once the list is in: it used to slide away from under her tap.
+      '<div class="card host-cta"' + (wait && !meet.failed ? ' style="visibility:hidden"' : "") + '><span style="font-size:28px">🪔</span><div class="grow"><b>Host a meetup</b><span>Stroller walk, chai morning, toy swap — you pick.</span></div><button class="btn btn-ghost btn-sm" data-act="create-meetup" id="host-meetup-btn">Start</button></div></div>' };
   }
   function liveMeetupView(id) {
     watchMeetups();
@@ -1627,6 +1628,11 @@
       '<div class="field"><label for="meet-desc">Short description</label><textarea class="input" id="meet-desc" placeholder="What to bring? What ages?" maxlength="600" style="min-height:70px"></textarea></div>' +
       '<p class="tiny" id="meet-host-note" style="padding:10px 12px;border-radius:12px;background:var(--teal-soft)">Signed-in moms will see your nickname, <b>' + esc(store.profile.nickname) + "</b>, as the host. We never link it to your anonymous posts. Please don't repeat details from those here.</p>" +
       '<button class="btn btn-primary btn-block" data-act="meet-save" id="meet-save">Publish meetup</button><button class="btn btn-ghost btn-block" data-act="sheet-close">Not now</button></div>');
+  }
+  // Posting with no signal waits for the network; tell her after 5 s instead of nothing.
+  function slowNote() {
+    var t = setTimeout(function () { toast("Not sent yet. Check your connection and keep the app open."); }, 5000);
+    return function () { clearTimeout(t); };
   }
   // Success is only ever announced from the server's answer. Offline, Firestore
   // keeps waiting instead of failing, so after 10 s she is told it isn't saved yet.
@@ -2407,6 +2413,7 @@
   var FEEDBACK_FOOT_TABS = ["home", "nearby", "meetups"];
   // While the beta gate is on, only these routes render as themselves.
   var GATE_OPEN = ["invite", "privacy", "safety"];
+  var homeY = 0;  // how far down the feed she was when she opened a post
   function render(keepScroll) {
     var r = parseHash();
     var gated = gateOn();
@@ -2436,10 +2443,11 @@
     // "💬 Send feedback" sits at the end of the main tab screens (Me has its own row).
     if (FEEDBACK_FOOT_TABS.indexOf(out.tab) >= 0) { var fv = screen.querySelector(".view"); if (fv) fv.insertAdjacentHTML("beforeend", feedbackFoot()); }
     var routeKey = r.name + "/" + (r.arg || "");
+    if (lastRoute === "home/" && routeKey !== lastRoute) homeY = y;
     if (keepScroll && routeKey === lastRoute) {
       screen.scrollTop = y;
       var v = screen.querySelector(".view"); if (v) v.style.animation = "none";
-    } else screen.scrollTop = 0;
+    } else screen.scrollTop = routeKey === "home/" && String(lastRoute).indexOf("q/") === 0 ? homeY : 0;  // back from a post
     lastRoute = routeKey;
     var tabbar = $("#tabbar");
     var dtLogo = $("#dt-logo");
@@ -3061,6 +3069,11 @@
         (turnOn ? B2.enablePush(pu.uid, pf) : B2.disablePush(pu.uid, pf, !!store[other])).then(function () {
           store[pf] = turnOn; save();
           el.setAttribute("aria-checked", turnOn ? "true" : "false");
+          // The first "on" also turns Replies on at the server: show it.
+          if (turnOn) B2.getPushPref(pu.uid).then(function (pp) {
+            store.notifyNewPosts = pp.notifyNewPosts; store.notifyReplies = pp.notifyReplies; save();
+            if (parseHash().name === "me") rerender();
+          }).catch(function () {});
           toast(turnOn ? "\ud83d\udd14 Notifications on" : "Notifications off");
         }).catch(function (e) {
           toast("Couldn\u2019t change notifications: " + ((e && e.message) || e));
@@ -3136,7 +3149,9 @@
           if (!window.Backend.user) { toast("Please sign in to post"); go("#welcome"); break; }
           if (askDraft.saving) break;
           askDraft.saving = true; busy(el);
+          var sent = slowNote();
           window.Backend.addPost(window.Backend.user.uid, authorName, isAnon, cId, askDraft.title.trim(), askDraft.body.trim(), meta, D.me.hue, askDraft.intent, askDraft.photo).then(function(docRef) {
+            sent();
             store.myAnon = store.myAnon || {};
             if (isAnon) { store.myAnon[docRef.id] = true; save(); }
             if (window.Backend.posts) {
@@ -3161,7 +3176,7 @@
             }
             askDraft = { circle: null, title: "", body: "", anon: null, nudge: null, intent: null, photo: null };
             go("#q/" + docRef.id); toast("Posted to " + cn + " 💛");
-          }).catch(function (e) { askDraft.saving = false; failToast("post", el)(e); });
+          }).catch(function (e) { sent(); askDraft.saving = false; failToast("post", el)(e); });
           break;
         }
 
@@ -3221,8 +3236,9 @@
           if (!window.Backend.user) { toast("Please sign in to reply"); go("#welcome"); break; }
           if (replyDraft.saving) break;
           replyDraft.saving = true; busy(el);
-          var rAnon = !!replyDraft.anon;
+          var rAnon = !!replyDraft.anon, replied = slowNote();
           window.Backend.addReply(pid, window.Backend.user.uid, rAnon ? null : store.profile.nickname, rAnon, txt, D.me.hue).then(function (docRef) {
+            replied();
             store.myAnon = store.myAnon || {};
             if (rAnon) { store.myAnon[pid + "_" + docRef.id] = true; save(); }
             if (window.Backend._currentReplies) {
@@ -3242,7 +3258,7 @@
             replyDraft.saving = false; replyDraft.text = ""; replyDraft.nudge = null; rerender();
             setTimeout(function () { var s = $("#screen"); s.scrollTop = s.scrollHeight; }, 30);
             toast("Reply posted 💛");
-          }).catch(function (e) { replyDraft.saving = false; failToast("post your reply", el)(e); });
+          }).catch(function (e) { replied(); replyDraft.saving = false; failToast("post your reply", el)(e); });
           break;
         }
         (store.answers[pid] = store.answers[pid] || []).push({ id: "ua" + Date.now(), anon: replyDraft.anon, author: replyDraft.anon ? null : store.profile.nickname, hue: D.me.hue, time: "now", body: txt, reactions: {} });
@@ -3334,7 +3350,7 @@
           items += '<button class="sheet-item danger" data-act="answer-delete" data-pid="' + pid + '" data-id="' + rid + '" id="answer-delete">' + icon("trash") + "<span>Delete reply<small>Remove " + (isMine ? "your" : "this") + " reply for good</small></span></button>";
         }
         if (!isMine) {
-          items += '<button class="sheet-item" data-act="report-start" data-label="this reply">' + icon("flag") + "<span>Report this reply<small>Unkind, unsafe, spam or not from a mom</small></span></button>";
+          items += '<button class="sheet-item" data-act="report-start" data-label="this reply" data-note="' + esc("reply by " + (au || "Anonymous mom") + ": “" + String(ans.body).slice(0, 100) + "”") + '">' + icon("flag") + "<span>Report this reply<small>Unkind, unsafe, spam or not from a mom</small></span></button>";
           if (au) items += '<button class="sheet-item danger" data-act="block" data-who="' + esc(au) + '" data-name="' + esc(au) + '">' + icon("block") + "<span>Block " + esc(au) + "<small>" + blockNote() + "</small></span></button>";
         }
         items += '<button class="sheet-item" data-act="sheet-close">' + icon("close") + "<span>Cancel</span></button>";
@@ -3427,14 +3443,15 @@
       case "fb-contact": fbDraft.contactOk = !fbDraft.contactOk; el.setAttribute("aria-checked", String(fbDraft.contactOk)); break;
       case "fb-send": sendFeedback(el); break;
       case "report-start": {
-        var lbl = el.getAttribute("data-label");
+        var lbl = el.getAttribute("data-label"), about = el.getAttribute("data-note") || "";
         openSheet("<h3>Why are you reporting " + esc(lbl) + '?</h3><p class="muted">They won\'t know it was you.</p><div class="sheet-list">' +
-          REPORT_REASONS.map(function (r) { return '<button class="sheet-item" data-act="report-done">' + icon("flag") + "<span>" + r + "</span></button>"; }).join("") + "</div>");
+          REPORT_REASONS.map(function (r) { return '<button class="sheet-item" data-act="report-done" data-note="' + esc(about) + '">' + icon("flag") + "<span>" + r + "</span></button>"; }).join("") + "</div>");
         break;
       }
       case "report-done":
         if (window.Backend && window.Backend.isReal && window.Backend.user) {
-           var reason = (el.textContent || "reported").trim();
+           var reason = (el.textContent || "reported").trim(), which = el.getAttribute("data-note");
+           if (which) reason += " · " + which;  // else a moderator sees only the post it is under
            busy(el);
            window.Backend.addReport(document.getElementById("sheet").getAttribute("data-pid") || "unknown", reason, window.Backend.user.uid).then(function () {
              closeSheet(); toast("Thanks — a moderator will review within 24h");
