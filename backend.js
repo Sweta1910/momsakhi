@@ -633,34 +633,35 @@
       // record) in one batch. Other moms' replies stay orphaned: rules only let a
       // moderator delete those, and the feed reads posts so they are never shown.
       // anon comes from the post doc itself (the feed cache can miss a post opened by
-      // link), and the promise resolves only once the post is really gone.
+      // link). A transaction: it asks the server, and offline it fails instead of waiting.
+      // Both deletes resolve true if there was something to delete.
       Backend.deletePost = function(postId, anon) {
-        var ref = doc(db, "posts", postId);
-        return getDoc(ref).then(function(snap) {
-          if (!snap.exists()) return;
-          var batch = writeBatch(db);
-          batch.delete(ref);
-          if (anon || (snap.data() || {}).anon === true) batch.delete(doc(db, "postAuthors", postId));
-          return batch.commit();
-        }).then(function() { return getDoc(ref); }).then(function(after) {
-          if (after.exists()) throw new Error("The post is still there");
-        });
+        var ref = doc(db, "posts", postId), was = false;
+        return runTransaction(db, function(tx) {
+          return tx.get(ref).then(function(snap) {
+            if (!snap.exists()) return;
+            was = true;
+            tx.delete(ref);
+            if (anon || (snap.data() || {}).anon === true) tx.delete(doc(db, "postAuthors", postId));
+          });
+        }).then(function() { return was; });
       };
       // Author (or moderator) "Delete reply": the reply and, if anonymous, its
       // private author record. The feed's count goes down in the same write; lastGone
       // names the deleted reply, which is how the rules know the -1 is real. A reply that
       // was never counted for sure (an old app's) is refused the -1: then just delete it.
       Backend.deleteReply = function(postId, replyId, anon) {
-        var ref = doc(db, "posts", postId, "replies", replyId), post = doc(db, "posts", postId);
+        var ref = doc(db, "posts", postId, "replies", replyId), post = doc(db, "posts", postId), was = false;
         function run(minus) { return runTransaction(db, function(tx) {
           return Promise.all([tx.get(ref), tx.get(post)]).then(function(s) {
             if (!s[0].exists()) return;
+            was = true;
             tx.delete(ref);
             if (anon || s[0].data().anon === true) tx.delete(doc(db, "postAuthors", postId, "replies", replyId));
             if (minus && s[1].exists() && s[1].data().replyCount > 0) tx.update(post, { replyCount: increment(-1), lastGone: replyId });
           });
         }); }
-        return run(true).catch(function(e) { if (e && e.code === "permission-denied") return run(false); throw e; });
+        return run(true).catch(function(e) { if (e && e.code === "permission-denied") return run(false); throw e; }).then(function() { return was; });
       };
 
       // ---- Reactions (see the long comment in firestore.rules). One batch writes
