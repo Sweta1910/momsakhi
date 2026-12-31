@@ -365,14 +365,20 @@ class TestRealModeHardening(unittest.TestCase):
         return [m.start() for m in re.finditer(r"Backend\.%s\(" % name, self.app)]
 
     def test_every_backend_write_and_profile_read_is_caught(self):
-        for name in ("addPost", "addReply", "addReport", "saveProfile", "getProfile", "signOut", "getRedirectResult",
+        # Posts and replies go out through sendTry, which catches for both.
+        send = self.app[self.app.index("  function sendTry("):self.app.index("  V.ask = function")]
+        self.assertIn("}).catch(function (e) {", send)
+        for name in ("addPost", "addReply"):
+            self.assertEqual(self.app.count("window.Backend.%s(" % name), 1)
+            self.assertRegex(self.app, r"sendTry\([^\n]+\n +return window\.Backend\.%s\(" % name)
+        for name in ("addReport", "saveProfile", "getProfile", "signOut", "getRedirectResult",
                      "removePost", "deleteReport", "getPost"):
             calls = self._calls(name)
             self.assertTrue(calls, "app.js never calls Backend.%s" % name)
             for start in calls:
                 # The promise chain for each call must end in a .catch within the
-                # same statement block (before the next `break;` or 1800 chars).
-                window = self.app[start:start + 1800]
+                # same statement block (before the next `break;` or 1500 chars).
+                window = self.app[start:start + 1500]
                 end = window.find("break;")
                 if end > 0:
                     window = window[:end]
@@ -666,8 +672,8 @@ class TestModeration(unittest.TestCase):
         self.assertIn("(pp.uid && pp.uid === B.user.uid) || (pp.anon && !!(store.myAnon && store.myAnon[id]))", self.app)
         self.assertIn("if (canEdit) {\n          items += '<button class=\"sheet-item\" data-act=\"post-edit\"", self.app)
         self.assertIn("if (!isMine) {\n          items += '<button class=\"sheet-item\" data-act=\"report-start\"", self.app)
-        self.assertIn("if (window.Backend.posts) {\n              var optimisticPost =", self.app)
-        self.assertIn("if (window.Backend._currentReplies) {\n              var optimisticReply =", self.app)
+        self.assertIn("window.Backend.posts.unshift({\n                id: sid,", self.app)
+        self.assertIn("shown.push({\n                id: sid,", self.app)
 
     def test_account_id_with_copy(self):
         self.assertIn("Your account ID", self.app)
@@ -1166,7 +1172,7 @@ const h = pv.html;
 ['Who can join', '18 and over', 'What we store', 'Google Firebase', 'What other moms see', 'Anonymous mom',
  'Anonymous posts', 'Not medical advice', 'local emergency number', 'href="#safety"', 'Community rules',
  'No ads, selling or spam', 'medical misinformation', 'Moderators may remove', 'Delete my account',
- 'within 30 days', 'Send feedback', 'never sell your data', 'Changes to these terms', 'Last updated: 31 December 2026'
+ 'within 30 days', 'Send feedback', 'never sell your data', 'Changes to these terms', 'Last updated: 1 January 2027'
 ].forEach(function (s) { ok(h.includes(s), 'missing: ' + s); });
 ok(!h.includes('@'), 'privacy page must not contain any email address');
 ok(!/mailto:/i.test(h), 'privacy page must not contain mailto');
@@ -2443,7 +2449,7 @@ class TestPostTypesTipsKidCirclesAnon(unittest.TestCase):
 
     def test_attached_photo_is_sent_with_the_post_and_rules_cap_it_at_330000(self):
         # The bug: the photo only lived on the optimistic local copy and vanished.
-        self.assertIn("first.intent, first.photo, first.id).then(", self.app)
+        self.assertIn("first.intent, first.photo, sid);", self.app)
         self.assertEqual(self.rules.count("photo[0:23] == 'data:image/jpeg;base64,'"), 2)  # create and edit
         self.assertEqual(self.rules.count("photo.size() <= 330000"), 2)
         self.assertIn("var PHOTO_MAX = 300000;", self.app)

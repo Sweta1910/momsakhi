@@ -244,7 +244,7 @@ service cloud.firestore {
              d.lastGone is string && d.lastGone.matches('^[A-Za-z0-9]{1,40}$') &&
              resource.data.replyCount > 0 && d.replyCount == resource.data.replyCount - 1 &&
              exists(r) && !existsAfter(r) &&
-             (get(r).data.get('counted', false) == true || get(r).data.createdAt < timestamp.date(2027, 1, 1));
+             (get(r).data.get('counted', false) == true || get(r).data.createdAt < timestamp.date(2027, 1, 2));
     }
     // The +1. The current app names the new reply in lastReply; older ones only add one.
     function replyAdded(postId) {

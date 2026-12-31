@@ -321,17 +321,25 @@
       // Both sends are transactions: offline they fail and say so, instead of queueing
       // and going out later by themselves. `id` stays the same for every try of one
       // draft; rules refuse a second create. A try that had landed counts as sent only if
-      // it says the same; otherwise "already-sent", so nothing is claimed that isn't so.
+      // it says the same.
       Backend.newId = function() { return doc(collection(db, "posts")).id; };
       function sendOnce(ref, data, write) {
         return runTransaction(db, function(tx) { write(tx); return Promise.resolve(); }).then(function() { return ref; }, function(e) {
           return getDoc(ref).catch(function() { throw e; }).then(function(s) {
-            if (!s.exists()) throw e;
-            if (!Backend.sameWords(s.data(), data)) throw { code: "already-sent", anon: !!s.data().anon };
+            if (!s.exists() || !Backend.sameWords(s.data(), data)) throw e;
             return ref;
           });
         });
       }
+      // Did that try get through? What the server has under its id, or null. A transaction
+      // reads from the server only, never the cache, and offline it fails. Ended by its own
+      // error, so that it writes nothing.
+      Backend.sentCopy = function(postId, id) {
+        var ref = postId ? doc(db, "posts", postId, "replies", id) : doc(db, "posts", id), got;
+        return runTransaction(db, function(tx) {
+          return tx.get(ref).then(function(s) { got = s; throw new Error("read only"); });
+        }).catch(function(e) { if (!got) throw e; return got.exists() ? got.data() : null; });
+      };
       Backend.addPost = function(uid, authorName, isAnon, circle, title, body, meta, hue, intent, photo, id) {
         var data = postPayload(uid, authorName, isAnon, circle, title, body, meta, hue, intent, serverTimestamp(), photo);
         var postRef = doc(db, "posts", id || Backend.newId());
@@ -634,34 +642,31 @@
       // moderator delete those, and the feed reads posts so they are never shown.
       // anon comes from the post doc itself (the feed cache can miss a post opened by
       // link). A transaction: it asks the server, and offline it fails instead of waiting.
-      // Both deletes resolve true if there was something to delete.
       Backend.deletePost = function(postId, anon) {
-        var ref = doc(db, "posts", postId), was = false;
+        var ref = doc(db, "posts", postId);
         return runTransaction(db, function(tx) {
           return tx.get(ref).then(function(snap) {
             if (!snap.exists()) return;
-            was = true;
             tx.delete(ref);
             if (anon || (snap.data() || {}).anon === true) tx.delete(doc(db, "postAuthors", postId));
           });
-        }).then(function() { return was; });
+        });
       };
       // Author (or moderator) "Delete reply": the reply and, if anonymous, its
       // private author record. The feed's count goes down in the same write; lastGone
       // names the deleted reply, which is how the rules know the -1 is real. A reply that
       // was never counted for sure (an old app's) is refused the -1: then just delete it.
       Backend.deleteReply = function(postId, replyId, anon) {
-        var ref = doc(db, "posts", postId, "replies", replyId), post = doc(db, "posts", postId), was = false;
+        var ref = doc(db, "posts", postId, "replies", replyId), post = doc(db, "posts", postId);
         function run(minus) { return runTransaction(db, function(tx) {
           return Promise.all([tx.get(ref), tx.get(post)]).then(function(s) {
             if (!s[0].exists()) return;
-            was = true;
             tx.delete(ref);
             if (anon || s[0].data().anon === true) tx.delete(doc(db, "postAuthors", postId, "replies", replyId));
             if (minus && s[1].exists() && s[1].data().replyCount > 0) tx.update(post, { replyCount: increment(-1), lastGone: replyId });
           });
         }); }
-        return run(true).catch(function(e) { if (e && e.code === "permission-denied") return run(false); throw e; }).then(function() { return was; });
+        return run(true).catch(function(e) { if (e && e.code === "permission-denied") return run(false); throw e; });
       };
 
       // ---- Reactions (see the long comment in firestore.rules). One batch writes

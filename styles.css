@@ -335,6 +335,8 @@ textarea.input { min-height: 140px; resize: none; line-height: 1.55; }
 .circle-hero h2 { font-size: 20px; }
 
 /* ---------- Ask ---------- */
+fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
+fieldset:disabled { opacity: .6; }
 .compose { padding: 0 18px; }
 .compose .field:first-child { margin-top: 6px; }
 .circle-pick { display: flex; flex-wrap: wrap; gap: 8px; }
@@ -369,6 +371,11 @@ textarea.input { min-height: 140px; resize: none; line-height: 1.55; }
 .expert-badge svg { width: 12px; height: 12px; }
 .answer .body { margin-top: 8px; font-size: 14.5px; color: #43352F; white-space: pre-wrap; overflow-wrap: anywhere; }
 .answers { padding: 0 14px; }
+.went-out { position: sticky; top: 8px; z-index: 30; margin: 8px 14px; padding: 14px 16px; border: 2px solid var(--marigold); font-size: 14px; }
+.went-out p { margin: 6px 0 0; overflow-wrap: anywhere; }
+.went-out-failed { color: #A3361F; font-weight: 600; }
+.went-out-acts { display: flex; gap: 10px; margin-top: 12px; }
+.went-out-acts .btn { flex: 1; }
 .reply-box { position: sticky; bottom: 0; padding: 10px 14px 14px; background: linear-gradient(rgba(255, 247, 238, 0), var(--cream) 30%); }
 .reply-inner { display: flex; gap: 8px; align-items: flex-end; padding: 8px 8px 8px 14px; border-radius: 24px; background: #fff; box-shadow: var(--shadow-2); }
 .reply-inner textarea { flex: 1; border: 0; outline: none; resize: none; min-height: 24px; max-height: 120px; padding: 6px 0; background: transparent; line-height: 1.45; }

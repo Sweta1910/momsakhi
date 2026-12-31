@@ -53,7 +53,6 @@
       saved: {},          // postId -> true (bookmarked posts)
       keptBase: null,     // blocked, hidden and saved as her account last had them (syncKept)
       drafts: {},         // unsent words: {ask, replies: {postId: ...}} (keepDrafts)
-      takeDown: [],       // named first tries she wants anonymous now (takeDown)
       customEvents: []    // user-created meetups
     };
   }
@@ -559,6 +558,7 @@
           width = Math.max(1, Math.round(width * 0.8)); height = Math.max(1, Math.round(height * 0.8)); q = Math.max(0.5, q - 0.06);
         }
         if (dataUrl.length > PHOTO_MAX) { toast("That photo is too big, please try another"); return; }
+        if (sending.ask) { toast("Your post is already being sent, so this photo was not added"); return; }
         askDraft.photo = dataUrl;
         rerender();
       } catch (err) { bad(); } finally { done(); }
@@ -1297,150 +1297,159 @@
       '<div class="feed">' + (posts.length ? posts.map(function (p) { return postCard(p); }).join("") : emptyState("🌱", "Be the first to post here", "Your question could help another mom feel less alone.")) + "</div></div>" };
   };
 
-  function freshAsk() { return { circle: null, title: "", body: "", anon: null, nudge: null, intent: null, photo: null, id: null, named: false }; }
+  function freshAsk() { return { circle: null, title: "", body: "", anon: null, nudge: null, intent: null, photo: null, id: null, sig: null }; }
   // Unsent words stay on this phone, inside her own store, until sent or signed out.
-  // They are never sent by themselves. id is the post's id from the first try on: the
-  // rules let one id be written once, so trying again can't post twice.
+  // They are never sent by themselves. sig is the draft as she last tried to send it and id
+  // that try's id: the same draft goes again under the same id, which the rules accept only
+  // once; anything changed (named or anonymous included) goes under a new one (sendTry).
   var askDraft = Object.assign(freshAsk(), store.drafts && store.drafts.ask), draftSig = JSON.stringify(store.drafts || {}), meetDraft = {};
   function keepDrafts() {
     var a = askDraft, r = replyDraft, d = {}, replies = Object.assign({}, store.drafts && store.drafts.replies);
-    // An id means a try may have got through, so it stays even when the box is emptied.
-    if (a.title.trim() || a.body.trim() || a.photo || a.id) d.ask = { circle: a.circle, title: a.title, body: a.body, anon: a.anon, intent: a.intent, photo: a.photo, id: a.id, named: a.named };
-    if (r.pid && (r.text.trim() || r.id)) replies[r.pid] = { text: r.text, anon: r.anon, id: r.id, named: r.named }; else delete replies[r.pid];
+    if (a.title.trim() || a.body.trim() || a.photo) d.ask = { circle: a.circle, title: a.title, body: a.body, anon: a.anon, intent: a.intent, photo: a.photo, id: a.id, sig: a.sig };
+    else a.id = a.sig = null;  // wiped clean: what she types next is a new post
+    if (r.pid && r.text.trim()) replies[r.pid] = { text: r.text, anon: r.anon, id: r.id, sig: r.sig }; else { r.id = r.sig = null; delete replies[r.pid]; }
     if (Object.keys(replies).length) d.replies = replies;
     var sig = JSON.stringify(d);
     if (sig === draftSig) return;
     store.drafts = d; draftSig = save() ? sig : null;
   }
-  function clearReply(pid) {
-    if (replyDraft.pid === pid) { replyDraft.text = ""; replyDraft.nudge = null; replyDraft.id = null; }
+  // pid: the post a reply is under; null for a new post.
+  function draftOf(pid) { return !pid ? askDraft : replyDraft.pid === pid ? replyDraft : ((store.drafts && store.drafts.replies) || {})[pid]; }
+  function clearDraft(pid) {
+    if (!pid) askDraft = freshAsk();
+    else if (replyDraft.pid === pid) { replyDraft.text = ""; replyDraft.nudge = null; }
     else if (store.drafts && store.drafts.replies) delete store.drafts.replies[pid];
     draftSig = null; keepDrafts();
   }
-  // A try got through: `first` is what went out. Same words, or she has emptied the box:
-  // the draft is done with (true). Changed since: keep hers, as a new post, and say so.
-  // First one named and she has chosen anonymous since: take it down.
-  function arrived(draft, first) {
-    var id = draft.id;
-    var now = "text" in draft ? { anon: draft.anon, body: draft.text.trim() } : Object.assign({}, draft, { title: draft.title.trim(), body: draft.body.trim() });
-    if (!first.anon && now.anon) {
-      takeDown(id, draft.pid, true); sweep();
-      toast("Taking down your first version, which had your name on it.");
-      return false;
+  function wordsOf(d) { return { circle: d.circle, title: (d.title || "").trim(), body: (d.body || d.text || "").trim(), anon: !!d.anon, intent: d.intent, photo: d.photo }; }
+  function hash(t) {
+    for (var h = 0, i = 0; i < t.length; i++) h = (h * 31 + t.charCodeAt(i)) | 0;
+    return t.length + ":" + h;
+  }
+  function sigOf(d) { return hash(JSON.stringify(wordsOf(d))); }
+  function onForm(pid) { var r = parseHash(); return pid ? r.name === "q" && r.arg === pid : r.name === "ask"; }
+
+  // Every try to send leaves a note on this phone: {id, pid, anon, who, at, ok}, never the
+  // words, and her account only as a hash. Its answer can get lost, and Firestore can still land it after we gave up. So
+  // until ok (she knows it is up) the server is asked for that id on launch, on return, on
+  // reconnect and before she sends again. Kept apart from her store, to outlive a sign-out.
+  // Nothing is ever deleted by itself: she is told (wentOut) and chooses.
+  var TRY_KEY = "momsakhi.tries.v1", triesRam = null, SEND_MAX = 30000;
+  var sending = {};  // the post, or the reply by its post's id, being sent now: that form is locked
+  var wentOut = [];  // tries that are up but are not what her draft says: {id, pid, anon, what}
+  function tries() { try { return triesRam || JSON.parse(localStorage.getItem(TRY_KEY)) || []; } catch (e) { return []; } }
+  function noteTry(t, change) {
+    t = Object.assign({}, t, change);
+    keepTries(tries().filter(function (x) { return x.id !== t.id && !(x.ok && x.at < Date.now() - 7 * 864e5); }).concat(t));
+  }
+  function keepTries(list) {
+    try { localStorage.setItem(TRY_KEY, JSON.stringify(list)); triesRam = null; } catch (e) { triesRam = list; }
+  }
+  // Hers, not known to be up, and not being sent right now. pid: only that form's.
+  function openTries(pid) {
+    var u = window.Backend && window.Backend.user;
+    return tries().filter(function (t) { return u && t.who === hash(u.uid) && !t.ok && (pid === undefined || t.pid === pid) && (sending[t.pid || "ask"] || {}).id !== t.id; });
+  }
+  function checkTries(pid) {
+    var B = window.Backend, u = B && B.user;
+    return Promise.all((isRealMode() ? openTries(pid) : []).map(function (t) {
+      return B.sentCopy(t.pid, t.id).then(function (copy) {
+        if (B.user !== u) return;
+        if (copy) { landed(t.id, copy); return; }
+        showOut(t.id, null);
+        if (t.at < Date.now() - 7 * 864e5) noteTry(t, { ok: true });  // it will never arrive now
+      });
+    }));
+  }
+  function lookForTries() { checkTries().catch(function (e) { console.warn("MomSakhi: couldn't check an earlier try yet", e); }); }
+  function lookIfSeen(items) {
+    if (openTries().some(function (t) { return !wentOut.some(function (o) { return o.id === t.id; }) && items.some(function (x) { return x.id === t.id; }); })) lookForTries();
+  }
+  function landed(id, copy) {
+    var t = openTries().filter(function (x) { return x.id === id; })[0], d = t && draftOf(t.pid);
+    if (!t) return;
+    if (copy.anon) { store.myAnon = store.myAnon || {}; store.myAnon[t.pid ? t.pid + "_" + id : id] = true; save(); }
+    // Just what her draft says: that is it, sent. (Unless the same words are on their way again.)
+    if (d && !wentOut.some(function (o) { return o.id === id; }) && !(sending[t.pid || "ask"] || {}).id && window.Backend.sameWords(copy, wordsOf(d))) {
+      noteTry(t, { ok: true }); clearDraft(t.pid);
+      if (onForm(t.pid)) rerender(); else rerenderIdle();
+      toast("Your last " + (t.pid ? "reply" : "post") + " did go out 💛");
+      return;
     }
-    if (!(now.title || now.body || now.photo) || window.Backend.sameWords(first, now)) return true;
-    dropId(id);
-    window.alert("Your first try did go out " + (first.anon ? "anonymously" : "with your name on it") + ", the way it was before your changes. Your changed version is still here and is not sent. You can edit or delete the first one, or send this one as well.");
-    return false;
+    showOut(id, { id: id, pid: t.pid, anon: !!copy.anon, what: String(copy.title || copy.body || "") });
   }
-  // Named first tries that must not stay up. The id leaves the draft for store.takeDown, so
-  // the anonymous version never gets an id that had her name (old replies, saves and links
-  // would lead to it). Worked through on launch, return, reconnect, send and sign-out.
-  // {id, pid: a reply's post, at, up: seen to be out, clear: the server said it isn't there}
-  var inFlight = {}, sweeping = Promise.resolve(), nextSweep = null, taken = 0, told = {}, leaving = false;
-  function openDrafts() {
-    var kept = (store.drafts && store.drafts.replies) || {};
-    return [askDraft].concat(Object.keys(kept).filter(function (p) { return p !== replyDraft.pid; }).map(function (p) { return Object.assign(kept[p], { pid: p }); }), replyDraft.pid ? [replyDraft] : []);
+  function showOut(id, o) {
+    var old = wentOut.filter(function (x) { return x.id === id; })[0];
+    if (old && o) return;
+    wentOut = wentOut.filter(function (x) { return x.id !== id; }).concat(o || []);
+    drawOut();
   }
-  function dropId(id) {
-    openDrafts().forEach(function (d) { if (d.id === id) { d.id = null; d.named = false; } });
-    draftSig = null; keepDrafts();
+  // At the top of every screen, until she chooses.
+  function drawOut() {
+    var old = $("#went-out"), o = window.Backend && window.Backend.user && wentOut[0], d = o && draftOf(o.pid);
+    if (old) old.outerHTML = "";
+    if (!o) return;
+    var kind = o.pid ? "reply" : "post", what = o.what.length > 60 ? o.what.slice(0, 60) + "…" : o.what;
+    $("#screen").insertAdjacentHTML("afterbegin", '<div class="card went-out" id="went-out" role="alert"><b>An earlier try of your ' + kind + " went out " + (o.anon ? "anonymously" : "with your name on it") + "</b>" +
+      (what ? "<p>“" + esc(what) + "”</p>" : "") +
+      (o.failed ? '<p class="went-out-failed">We couldn\'t delete it. It is still up. Please try again when you have signal.</p>' : "<p>It is up now and other moms can see it.</p>") +
+      (d && wordsOf(d).title + wordsOf(d).body ? "<p>What you have written since is still here, not sent.</p>" : "") +
+      '<div class="went-out-acts"><button class="btn btn-ghost btn-sm" data-act="out-delete" data-id="' + o.id + '"' + (o.busy ? " disabled" : "") + ">" + (o.busy ? "Deleting…" : "Delete it") + "</button>" +
+      '<button class="btn btn-primary btn-sm" data-act="out-keep" data-id="' + o.id + '"' + (o.busy ? " disabled" : "") + ">Keep it</button></div></div>");
   }
-  function takeDown(id, pid, up) {
-    var o = store.takeDown.filter(function (x) { return x.id === id; })[0];
-    if (!o) store.takeDown.push(o = { id: id, pid: pid || null, at: Date.now() });
-    if (up) { o.up = true; o.clear = false; }
-    dropId(id);
-  }
-  // Deleted by hand: nothing left to take down, and the id is never used again.
+  // She deleted it herself. Its id is never used again, and a try still on its way could put
+  // it back, so it is looked for again.
   function deletedByHand(id) {
-    store.takeDown = store.takeDown.filter(function (o) { return o.id !== id; });
-    dropId(id);
+    var kept = (store.drafts && store.drafts.replies) || {};
+    tries().forEach(function (t) { if (t.id === id) noteTry(t, { ok: false, at: Date.now() }); });
+    [askDraft, replyDraft].concat(Object.keys(kept).map(function (p) { return kept[p]; })).forEach(function (d) { if (d.id === id) d.id = null; });
+    draftSig = null; keepDrafts();
+    showOut(id, null);
   }
-  function owed(o) { return !o.clear; }
-  function sweepIfSeen(items) { if (store.takeDown.some(function (o) { return items.some(function (x) { return x.id === o.id; }); })) sweep(); }
-  function sweep() {
-    openDrafts().forEach(function (d) { if (d.id && d.named && d.anon && !inFlight[d.id]) takeDown(d.id, d.pid); });
-    if (!nextSweep) sweeping = nextSweep = sweeping.then(function () {
-      nextSweep = null;
-      var B = window.Backend, u = B && B.user, mine = store;
-      if (!isRealMode() || !u) return;
-      return Promise.all(store.takeDown.map(function (o) {
-        return (o.pid ? B.deleteReply(o.pid, o.id) : B.deletePost(o.id)).then(function (was) {
-          if (B.user !== u || store !== mine || store.takeDown.indexOf(o) < 0) return;
-          if (!was && !o.up) {
-            // Never arrived. A slow one still could, so keep looking for a day.
-            o.clear = true;
-            if (Date.now() - o.at > 864e5) store.takeDown.splice(store.takeDown.indexOf(o), 1);
-            save(); return;
-          }
-          store.takeDown.splice(store.takeDown.indexOf(o), 1); save(); taken++;
-          if (!o.pid && B.posts) B.posts = B.posts.filter(function (p) { return p.id !== o.id; });
-          if (o.pid && B._currentReplies) B._currentReplies = B._currentReplies.filter(function (r) { return r.id !== o.id; });
-          rerenderIdle();
-          var waits = !leaving && openDrafts().some(function (d) { return (d.pid || null) === o.pid && (d.text || d.title || d.body || "").trim(); });
-          window.alert("The first try of your " + (o.pid ? "reply" : "post") + " went out with your name on it, so we took it down. Another mom may have seen it before that." + (waits ? " Your changed version is still here and is not sent. Send it when you are ready; it will be anonymous." : ""));
-        }, function (e) {
-          console.warn("MomSakhi: not taken down yet", e);
-          if (!o.up || told[o.id] || B.user !== u || leaving) return;
-          told[o.id] = true;
-          window.alert("The first try of your " + (o.pid ? "reply" : "post") + " went out with your name on it, and we couldn't take it down yet. It is still up. We'll try again when you open the app. You can also tap send to try again, or open it and delete it. Your changed version is not sent.");
-        });
-      }));
+  function inTime(p) {
+    var timer;
+    return Promise.race([p, new Promise(function (res, no) { timer = setTimeout(function () { no({ code: "deadline-exceeded" }); }, SEND_MAX); })])
+      .finally(function () { clearTimeout(timer); });
+  }
+  // Sends her draft once, with its form locked until it is sent, fails or runs out of time.
+  // An earlier try whose outcome is unknown is looked up first. send(id) does the sending;
+  // done(id) follows only when the server has it.
+  function sendTry(pid, what, send, done) {
+    var B = window.Backend, u = B.user, slot = pid || "ask", me = {}, sig = sigOf(draftOf(pid));
+    function mine() { return sending[slot] === me && B.user === u; }
+    function unlock() { var m = mine(); note(); if (sending[slot] === me) delete sending[slot]; return m; }
+    if (sending[slot]) return;
+    sending[slot] = me;
+    var note = slowNote(), work = checkTries(pid).then(function () {
+      var d = draftOf(pid);
+      if (!mine()) throw { code: "deadline-exceeded" };
+      if (wentOut.some(function (o) { return o.pid === pid; })) { toast("Not sent yet. First choose what to do with your earlier try."); return null; }
+      if (!d || sigOf(d) !== sig) return null;  // the earlier try was this one, and is up
+      if (d.sig !== sig || !d.id) d.id = B.newId();
+      d.sig = sig; me.id = d.id;
+      noteTry({ id: d.id, pid: pid, anon: !!d.anon, who: hash(u.uid), at: Date.now() });
+      draftSig = null; keepDrafts();
+      return send(d.id).then(function () { return d.id; });
     });
-    return sweeping;
-  }
-  // Before an anonymous send: true = wait, her named first try has to be gone first. If it
-  // never arrived, the send goes on by itself.
-  function namedFirst(draft, sel) {
-    var pid = draft.pid || null, was = taken, btn = $(sel);
-    function still() { return store.takeDown.filter(function (o) { return o.pid === pid && owed(o); }); }
-    function words() { return JSON.stringify([draft.title, draft.body, draft.text, draft.anon]); }
-    if (!draft.anon || !((draft.id && draft.named) || still().length)) return false;
-    var before = words(), skip = [draft.skipKind, draft.skipWorry], done = slowNote();
-    busy(btn); told = {};
-    sweep().then(function () {
-      done(); if (btn) btn.disabled = false;
-      var left = still();
-      if (left.length && !left.some(function (o) { return o.up; })) toast("Not sent. Your first try may have gone out with your name on it, and we couldn't check yet. Tap again when you have signal.");
-      if (left.length || taken !== was || words() !== before || (draft !== askDraft && draft !== replyDraft) || !$(sel)) return;
-      draft.skipKind = skip[0]; draft.skipWorry = skip[1];
-      onClick({ target: $(sel) });
-      draft.skipKind = draft.skipWorry = false;
-    });
-    return true;
-  }
-  // Before signing out, which clears this phone: true once every named first try she wants
-  // anonymous is off, or was never up.
-  function allTakenDown() {
-    var fly = openDrafts().filter(function (d) { return d.anon && (inFlight[d.id] || {}).how === "named"; }).map(function (d) { return inFlight[d.id].done; });
-    if (!fly.length && !store.takeDown.some(owed) && !openDrafts().some(function (d) { return d.id && d.named && d.anon; })) return Promise.resolve(true);
-    return Promise.race([Promise.all(fly).then(sweep).then(function () { return !store.takeDown.some(owed); }),
-      new Promise(function (res) { setTimeout(function () { res(false); }, 8000); })]);
-  }
-  // Her default changed. While a try may be out, the draft only ever moves towards anonymous.
-  function anonDefaultChanged() {
-    if (!askDraft.id) askDraft.anon = null;
-    else if (store.profile.anonByDefault) { askDraft.anon = true; keepDrafts(); if (!stillSending(askDraft)) sweep(); }
-  }
-  function stillSending(draft) {
-    var how = draft.id && inFlight[draft.id] && inFlight[draft.id].how;
-    if (how) toast("Your first version is still being sent" + (how === "named" ? " with your name on it" : "") + ". " + (how === "named" && draft.anon ? "We will take it down if it goes out. " : "") + "Changes you make now are kept here, not sent.");
-    return !!how;
-  }
-  function notSent(what, btn, draft) {
-    return function (e) {
-      if (errCode(e) === "already-sent") { if (btn) btn.disabled = false; arrived(draft, { anon: e.anon }); rerenderIdle(); return; }
-      sweep();
-      if (!/unavailable|deadline|offline/.test(errCode(e))) { failToast(what, btn)(e); return; }
+    rerender();
+    inTime(work).then(function (id) {
+      if (!unlock()) return;
+      var d = draftOf(pid);
+      if (!id || !d || d.id !== id) { if (onForm(pid)) rerender(); lookForTries(); return; }  // not sent, or she deleted it meanwhile
+      tries().forEach(function (t) { if (t.id === id) noteTry(t, { ok: true }); });
+      clearDraft(pid); done(id);
+    }).catch(function (e) {
+      if (!unlock()) return;
+      if (onForm(pid)) rerender();
+      lookForTries(); work.then(lookForTries, function () {});  // it may still land
+      if (!/unavailable|deadline|offline/.test(errCode(e))) { failToast(what, null)(e); return; }
       console.warn("MomSakhi: not sent", e);
-      if (btn) btn.disabled = false;
-      rerenderIdle();
       toast(draftSig === null ? "Not sent. Keep the app open and tap again when you have signal." : "Not sent. Your words are saved on this phone. Tap again when you have signal.");
-    };
+    });
   }
   V.ask = function (circleId) {
-    if (circleId && circle(circleId)) askDraft.circle = circleId;
+    var lock = !!sending.ask;
+    if (!lock && circleId && circle(circleId)) askDraft.circle = circleId;
     if (askDraft.anon === null) askDraft.anon = store.profile.anonByDefault;
     var picks = D.circles.map(function (c) {
       return '<button class="chip" data-act="ask-circle" data-id="' + c.id + '" aria-pressed="' + (askDraft.circle === c.id) + '">' + c.emoji + " " + esc(c.name) + "</button>";
@@ -1448,7 +1457,7 @@
     var canPost = askDraft.title.trim().length > 4;
     return { tab: "ask", html:
       '<div class="view"><header class="topbar"><h1>Ask your circle</h1><button class="icon-btn" data-act="go" data-to="#home" aria-label="Close">' + icon("close") + "</button></header>" +
-      '<div class="compose">' +
+      '<fieldset class="compose"' + (lock ? " disabled" : "") + ">" +
       '<div class="field"><span class="label">Circle <span class="tiny">(optional)</span></span><div class="circle-pick">' + picks + "</div></div>" +
       '<div class="field"><label for="ask-title">Your question</label><input class="input" id="ask-title" data-input="ask-title" maxlength="140" placeholder="e.g. How did you handle the first week of daycare?" value="' + esc(askDraft.title) + '"></div>' +
       '<div class="field"><label for="ask-body">Add details <span class="tiny">(optional)</span></label><textarea class="input" id="ask-body" data-input="ask-body" maxlength="1200" placeholder="Share as much or as little as you like. This is a safe space.">' + esc(askDraft.body) + "</textarea>" +
@@ -1466,11 +1475,12 @@
       '<div class="card toggle-row" style="margin-top:16px"><div class="grow"><b>Post anonymously</b><span>' + (askDraft.anon ? 'Hidden from other moms. ' + esc(BRAND.name) + '\'s moderators can see who posted, for safety.' : "Shown as " + esc(store.profile.nickname)) + "</span></div>" + switchEl(askDraft.anon, "ask-anon", "Post anonymously") + "</div>" +
       '<div class="anon-preview">' + avatar(askDraft.anon ? null : store.profile.nickname, D.me.hue, "sm") + "<span>Posting as <b>" + (askDraft.anon ? "Anonymous mom" : esc(store.profile.nickname)) + "</b></span></div>" +
       '<div id="ask-nudge-slot">' + (askDraft.nudge ? nudgeHtml(askDraft.body || askDraft.title, askDraft.nudge, "ask") : "") + "</div>" +
-      '<div style="margin-top:18px"><button class="btn btn-primary btn-block" data-act="ask-post" id="ask-post"' + (canPost ? "" : " disabled") + ">" + (askDraft.intent === "experience" ? "Share experience" : askDraft.intent === "vent" ? "Post" : "Post question") + "</button>" +
+      '<div style="margin-top:18px"><button class="btn btn-primary btn-block" data-act="ask-post" id="ask-post"' + (canPost ? "" : " disabled") + ">" + (lock ? "Sending…" : askDraft.intent === "experience" ? "Share experience" : askDraft.intent === "vent" ? "Post" : "Post question") + "</button>" +
+      (lock ? '<p class="tiny" style="text-align:center;margin-top:6px">You can change it again if it doesn\'t go out.</p>' : "") +
       '<p class="tiny ask-hint" id="ask-hint" style="text-align:center;margin-top:6px;' + (canPost ? "display:none;" : "") + '">Add a title (at least 5 characters) to post</p></div>' +
       '<p class="tiny" style="text-align:center;margin-top:10px;font-weight:600">Moms supporting moms — not a replacement for your doctor or therapist.</p>' +
       '<p class="tiny" style="text-align:center;margin-top:4px">Be kind. Every mom here is doing her best. 💛</p>' +
-      "</div></div>" };
+      "</fieldset></div>" };
   };
 
   var replyDraft = { pid: null, text: "", anon: null, nudge: null };
@@ -1499,7 +1509,7 @@
         '</button><span class="title">Community</span></div><div style="text-align:center;padding:40px 20px;color:var(--text-muted)">Opening post...</div></div>' };
     }
     if (!p) return V.home();
-    if (replyDraft.pid !== id) replyDraft = Object.assign({ pid: id, text: "", anon: false, nudge: null, id: null, named: false }, ((store.drafts && store.drafts.replies) || {})[id]);
+    if (replyDraft.pid !== id) replyDraft = Object.assign({ pid: id, text: "", anon: false, nudge: null, id: null, sig: null }, ((store.drafts && store.drafts.replies) || {})[id]);
     var c = p.circle ? circle(p.circle) : null;
     var ans = answersFor(p).slice().sort(function (a, b) { return (b.expert ? 1 : 0) - (a.expert ? 1 : 0); });
     var list = ans.map(function (a) {
@@ -1519,11 +1529,11 @@
       '<div class="answers-head"><h2>' + ans.length + " supportive " + (ans.length === 1 ? "reply" : "replies") + '</h2><span class="tiny">Kindest first</span></div>' +
       '<div class="answers">' + (list || emptyState("🤍", "No replies yet", "Share what worked for you — even a hug helps.")) + "</div>" +
       '<div style="height:16px"></div>' +
-      '<div class="reply-box"><div id="reply-nudge-slot">' + (replyDraft.nudge ? nudgeHtml(replyDraft.text, replyDraft.nudge, "reply") : "") + "</div>" +
-      '<div class="reply-anon">' + switchEl(replyDraft.anon, "reply-anon", "Reply anonymously") + "Reply " + (replyDraft.anon ? "anonymously" : "as " + esc(store.profile.nickname)) +
+      '<fieldset class="reply-box"' + (sending[id] ? " disabled" : "") + '><div id="reply-nudge-slot">' + (replyDraft.nudge ? nudgeHtml(replyDraft.text, replyDraft.nudge, "reply") : "") + "</div>" +
+      '<div class="reply-anon">' + switchEl(replyDraft.anon, "reply-anon", "Reply anonymously") + (sending[id] ? "Sending " : "Reply ") + (replyDraft.anon ? "anonymously" : "as " + esc(store.profile.nickname)) +
       '<span style="flex:1"></span><button class="link" style="font-size:12px" data-act="reply-demo" id="reply-kindness-demo">Try kindness check</button></div>' +
       '<div class="reply-inner"><textarea id="reply-text" data-input="reply-text" rows="1" placeholder="Write a kind reply…" aria-label="Write a reply">' + esc(replyDraft.text) + "</textarea>" +
-      '<button class="send-btn" data-act="reply-send" aria-label="Send reply" id="reply-send">' + icon("send") + "</button></div></div>" +
+      '<button class="send-btn" data-act="reply-send" aria-label="Send reply" id="reply-send">' + icon("send") + "</button></div></fieldset>" +
       '<p class="tiny" style="text-align:center;margin-top:10px;font-weight:600">Moms supporting moms — not a replacement for your doctor or therapist.</p></div>' };
   };
 
@@ -2340,7 +2350,7 @@
   // "Send feedback" while signed in, which ties the request to her account uid.
   // NOT LEGAL ADVICE: a plain-language draft for a small beta. Have a lawyer review
   // it (incl. India's DPDP Act and GDPR/US state laws for moms abroad) before launch.
-  var PRIVACY_UPDATED = "31 December 2026";
+  var PRIVACY_UPDATED = "1 January 2027";
   function privacySection(emoji, title, body) {
     return '<section class="settings-group privacy-sec"><h3><span aria-hidden="true">' + emoji + "</span> " + title + '</h3><div class="card privacy-card">' + body + "</div></section>";
   }
@@ -2674,6 +2684,7 @@
     var screen = $("#screen");
     var y = screen.scrollTop;
     screen.innerHTML = out.html;
+    drawOut();
     if (aboutNode && r.name === "welcome") { var wv = screen.querySelector(".welcome"); if (wv) wv.appendChild(aboutNode); }
     // "💬 Send feedback" sits at the end of the main tab screens (Me has its own row).
     if (FEEDBACK_FOOT_TABS.indexOf(out.tab) >= 0) { var fv = screen.querySelector(".view"); if (fv) fv.insertAdjacentHTML("beforeend", feedbackFoot()); }
@@ -2808,11 +2819,13 @@
   // mine: the session ended by itself. Her drafts wait in her store, unseen, for her to sign
   // in again; anyone else signing in wipes them (claimStore).
   function dropDrafts(mine) {
+    if (!mine) keepTries(tries().filter(function (t) { return !t.ok; }));
     if (!mine && store.drafts && Object.keys(store.drafts).length) { store.drafts = {}; save(); }
     askDraft = Object.assign(freshAsk(), store.drafts && store.drafts.ask); meetDraft = {};
     replyDraft = { pid: null, text: "", anon: null, nudge: null };
     draftSig = JSON.stringify(store.drafts || {});
     fbDraft = freshFeedback();
+    sending = {}; wentOut = [];
     closeSheet(); $("#sheet").innerHTML = "";
   }
   function feedbackKindLabel(k) { for (var i = 0; i < FEEDBACK_KINDS.length; i++) if (FEEDBACK_KINDS[i][0] === k) return FEEDBACK_KINDS[i][1]; return "Feedback"; }
@@ -3321,13 +3334,13 @@
         break;
       }
       case "toggle-anon-default":
-        store.profile.anonByDefault = !store.profile.anonByDefault; anonDefaultChanged(); save();
+        store.profile.anonByDefault = !store.profile.anonByDefault; if (!askDraft.sig) askDraft.anon = null; save();
         el.setAttribute("aria-checked", store.profile.anonByDefault);
         // Her profile on the server wins on the next load, so the choice must go there too.
         if (isRealMode() && window.Backend.user && store.onboarded) {
           busy(el);
           window.Backend.saveProfile(window.Backend.user.uid, { anonByDefault: store.profile.anonByDefault }).then(function () { el.disabled = false; }).catch(function (e) {
-            store.profile.anonByDefault = !store.profile.anonByDefault; anonDefaultChanged(); save(); rerender();
+            store.profile.anonByDefault = !store.profile.anonByDefault; if (!askDraft.sig) askDraft.anon = null; save(); rerender();
             failToast("save this setting", null)(e);
           });
         }
@@ -3362,12 +3375,28 @@
       }
       case "join": store.joined[id] = store.joined[id] === false; save(); rerender(); toast(store.joined[id] === false ? "Left circle" : "Joined 💛"); break;
       case "ask-circle": askDraft.circle = (askDraft.circle === id ? null : id); askDraft.nudge = null; rerender(); break;
-      case "ask-anon": askDraft.anon = !askDraft.anon; rerender(); stillSending(askDraft); break;
+      case "ask-anon": askDraft.anon = !askDraft.anon; rerender(); break;
       case "ask-demo":
         if (!askDraft.circle) askDraft.circle = "toddlers";
         askDraft.title = askDraft.title || "Screen time for toddlers — what's normal?";
         askDraft.body = D.kindness.demoAsk; askDraft.nudge = kindnessScan(askDraft.body); rerender();
         setTimeout(function () { var n = $("#ask-nudge"); if (n) n.scrollIntoView({ behavior: "smooth", block: "center" }); }, 50); break;
+      case "out-keep":
+        tries().forEach(function (t) { if (t.id === id) noteTry(t, { ok: true }); });
+        showOut(id, null); break;
+      case "out-delete": {
+        var o = byId(wentOut, id), oB = window.Backend;
+        if (!o) break;
+        o.busy = true; o.failed = false; drawOut();
+        inTime(o.pid ? oB.deleteReply(o.pid, id, o.anon) : oB.deletePost(id, o.anon)).then(function () {
+          deletedByHand(id);
+          if (!o.pid && oB.posts) oB.posts = oB.posts.filter(function (p) { return p.id !== id; });
+          if (o.pid && oB._currentReplies) oB._currentReplies = oB._currentReplies.filter(function (r) { return r.id !== id; });
+          if (parseHash().name === "q" && parseHash().arg === id) go("#home"); else rerenderIdle();
+          toast("Deleted");
+        }).catch(function (e) { console.warn("MomSakhi: not deleted", e); o.busy = false; o.failed = true; drawOut(); });
+        break;
+      }
       case "ask-post": {
         if (!askDraft.title || askDraft.title.trim().length <= 4) break;
         var textToScan = askDraft.title + " " + askDraft.body;
@@ -3387,18 +3416,14 @@
         
         if (window.Backend && window.Backend.isReal) {
           if (!window.Backend.user) { toast("Please sign in to post"); go("#welcome"); break; }
-          if (stillSending(askDraft) || namedFirst(askDraft, "#ask-post")) break;
-          busy(el);
-          askDraft.id = askDraft.id || window.Backend.newId(); askDraft.named = !isAnon; keepDrafts();
-          var sent = slowNote(), poster = window.Backend.user.uid, first = Object.assign({}, askDraft, { anon: isAnon, title: askDraft.title.trim(), body: askDraft.body.trim() });
-          var flying = inFlight[first.id] = { how: isAnon ? "anon" : "named" };
-          flying.done = window.Backend.addPost(poster, authorName, isAnon, cId, first.title, first.body, meta, D.me.hue, first.intent, first.photo, first.id).then(function(docRef) {
-            sent(); delete inFlight[first.id];
-            if (!window.Backend.user || window.Backend.user.uid !== poster) return;  // signed out meanwhile
-            if (isAnon) { store.myAnon = store.myAnon || {}; store.myAnon[docRef.id] = true; save(); }
-            if (window.Backend.posts) {
-              var optimisticPost = {
-                id: docRef.id,
+          var first = wordsOf(askDraft), poster = window.Backend.user.uid;
+          sendTry(null, "post", function (sid) {
+            return window.Backend.addPost(poster, authorName, isAnon, cId, first.title, first.body, meta, D.me.hue, first.intent, first.photo, sid);
+          }, function (sid) {
+            if (isAnon) { store.myAnon = store.myAnon || {}; store.myAnon[sid] = true; save(); }
+            if (window.Backend.posts && !window.Backend.posts.some(function (p) { return p.id === sid; })) {
+              window.Backend.posts.unshift({
+                id: sid,
                 author: authorName,
                 anon: isAnon,
                 circle: cId,
@@ -3412,14 +3437,10 @@
                 intent: first.intent,
                 photo: first.photo,
                 reactions: { hug: 0, been: 0, helpful: 0 }
-              };
-              var exists = window.Backend.posts.some(function(p) { return p.id === docRef.id; });
-              if (!exists) window.Backend.posts.unshift(optimisticPost);
+              });
             }
-            if (!arrived(askDraft, first)) { rerenderIdle(); return; }
-            askDraft = freshAsk(); keepDrafts();
-            go("#q/" + docRef.id); toast("Posted to " + cn + " 💛");
-          }).catch(function (e) { sent(); delete inFlight[first.id]; notSent("post", el, askDraft)(e); });
+            go("#q/" + sid); toast("Posted to " + cn + " 💛");
+          });
           break;
         }
 
@@ -3453,7 +3474,7 @@
         else { replyDraft.skipKind = true; replyDraft.nudge = null; onClick({ target: $("#reply-send") }); replyDraft.skipKind = false; }
         break;
       }
-      case "reply-anon": replyDraft.anon = !replyDraft.anon; rerender(); stillSending(replyDraft); break;
+      case "reply-anon": replyDraft.anon = !replyDraft.anon; rerender(); break;
       case "reply-demo": {
         var rt = $("#reply-text"); if (rt) replyDraft.text = rt.value;
         if (!replyDraft.text.trim()) { replyDraft.nudge = null; toast("Type your reply first, then tap Try kindness check"); break; }
@@ -3477,39 +3498,29 @@
           // Real mode previously wrote replies to localStorage only, so nobody else
           // ever saw them. Now they go to Firestore and the listener re-renders.
           if (!window.Backend.user) { toast("Please sign in to reply"); go("#welcome"); break; }
-          if (stillSending(replyDraft) || namedFirst(replyDraft, "#reply-send")) break;
-          busy(el);
-          replyDraft.id = replyDraft.id || window.Backend.newId(); replyDraft.named = !replyDraft.anon; keepDrafts();
-          var rAnon = !!replyDraft.anon, replied = slowNote(), replier = window.Backend.user.uid, sending = replyDraft, sentId = replyDraft.id;
-          // Her draft for this post as it is now: she may have left the post and come back.
-          var current = function () { return openDrafts().filter(function (d) { return d.pid === pid; })[0]; };
-          var fly = inFlight[sentId] = { how: rAnon ? "anon" : "named" };
-          fly.done = window.Backend.addReply(pid, window.Backend.user.uid, rAnon ? null : store.profile.nickname, rAnon, txt, D.me.hue, replyDraft.id).then(function (docRef) {
-            replied(); delete inFlight[sentId];
-            if (!window.Backend.user || window.Backend.user.uid !== replier) return;
-            store.myAnon = store.myAnon || {};
-            if (rAnon) { store.myAnon[pid + "_" + docRef.id] = true; save(); }
-            if (window.Backend._currentReplies) {
-              var optimisticReply = {
-                id: docRef.id,
+          var rAnon = !!replyDraft.anon, replier = window.Backend.user.uid;
+          sendTry(pid, "post your reply", function (sid) {
+            return window.Backend.addReply(pid, replier, rAnon ? null : store.profile.nickname, rAnon, txt, D.me.hue, sid);
+          }, function (sid) {
+            if (rAnon) { store.myAnon = store.myAnon || {}; store.myAnon[pid + "_" + sid] = true; save(); }
+            var shown = window.Backend._currentReplies;
+            if (shown && onForm(pid) && !shown.some(function (r) { return r.id === sid; })) {
+              shown.push({
+                id: sid,
                 author: rAnon ? null : store.profile.nickname,
                 anon: rAnon,
                 body: txt,
                 hue: D.me.hue,
                 createdAt: { seconds: Math.floor(Date.now() / 1000), nanoseconds: 0 },
-                uid: rAnon ? undefined : window.Backend.user.uid,
+                uid: rAnon ? undefined : replier,
                 reactions: { hug: 0, been: 0, helpful: 0 }
-              };
-              var exists = parseHash().arg !== pid || window.Backend._currentReplies.some(function(r) { return r.id === docRef.id; });
-              if (!exists) window.Backend._currentReplies.push(optimisticReply);
+              });
             }
-            var now = current();
-            // Another id: she was already told, and what is there now is a new reply.
-            if (now && (now.id === docRef.id ? !arrived(now, { anon: rAnon, body: txt }) : now.text.trim())) { rerenderIdle(); return; }
-            clearReply(pid); rerender();
-            setTimeout(function () { var s = $("#screen"); s.scrollTop = s.scrollHeight; }, 30);
             toast("Reply posted 💛");
-          }).catch(function (e) { replied(); delete inFlight[sentId]; notSent("post your reply", el, current() || sending)(e); });
+            if (!onForm(pid)) return;
+            rerender();
+            setTimeout(function () { var s = $("#screen"); s.scrollTop = s.scrollHeight; }, 30);
+          });
           break;
         }
         (store.answers[pid] = store.answers[pid] || []).push({ id: "ua" + Date.now(), anon: replyDraft.anon, author: replyDraft.anon ? null : store.profile.nickname, hue: D.me.hue, time: "now", body: txt, reactions: {} });
@@ -3771,8 +3782,7 @@
         break;
       }
       case "sign-out":
-        if (window.Backend && window.Backend.isReal && !leaving) {
-           leaving = true;
+        if (window.Backend && window.Backend.isReal) {
            // Leaving Nearby can take 5 s on a poor connection: say so, and take one tap only.
            var left = true;
            busy(el); (el.querySelector(".grow") || el).textContent = "Signing out\u2026";
@@ -3780,17 +3790,13 @@
            var safe = !keptChanges(store.keptBase, keptNow()).length ? Promise.resolve(true)
              : Promise.race([syncKept(), new Promise(function (res) { setTimeout(function () { res(false); }, 5000); })]);
            safe.then(function (ok) {
-             if (!ok && !window.confirm("We couldn't save who you blocked and the posts you hid or saved. If you sign out now, that list is lost. Sign out anyway?")) return "stay";
-             return allTakenDown();
-           }).then(function (ok) {
-             if (ok === "stay" || (!ok && !window.confirm("You chose anonymous, but your first try may be up with your name on it and we couldn't take it down yet. If you sign out now we can't do it for you: you would have to open it and delete it yourself. Sign out anyway?"))) return "stay";
+             if (!ok && !window.confirm("We couldn't save who you blocked and the posts you hid or saved. If you sign out now, that list is lost. Sign out anyway?")) { rerender(); return "stay"; }
              return leaveNearby().then(function (ok) { left = ok; return window.Backend.signOut(); });
            }).then(function(r) {
-             leaving = false;
-             if (r === "stay") { rerender(); return; }
+             if (r === "stay") return;
              localStorage.removeItem(STORE_KEY); store = freshStore(); dropDrafts();
              go("#welcome"); toast(left ? "Signed out" : "Signed out, but you're still in Nearby");
-           }).catch(function (e) { leaving = false; rerender(); failToast("sign you out", null)(e); });
+           }).catch(function (e) { rerender(); failToast("sign you out", null)(e); });
         }
         break;
       case "hide-post": store.hidden.push(id); save(); syncKept(); closeSheet(); go("#home"); toast("Post hidden"); break;
@@ -4095,7 +4101,7 @@
     hiddenAt = 0;
     var B = window.Backend;
     if (B && B.isReal && B.user && (away >= 3000 || (e && e.persisted))) {
-      syncPosts(true); syncNearby(true); syncKept(); sweep();
+      syncPosts(true); syncNearby(true); syncKept(); lookForTries();
       if (parseHash().name === "q") syncReplies();
       return;
     }
@@ -4105,7 +4111,7 @@
     var B = window.Backend;
     if (!B || !B.isReal || !B.user) return;
     if (keptChanges(store.keptBase, keptNow()).length) syncKept();
-    sweep();
+    lookForTries();
     if (live.postsDead) syncPosts();
     if (live.repliesDead) syncReplies();
     if (live.marksDead) syncMarks();
@@ -4135,11 +4141,7 @@
       var sig = contentSig(reps), same = sig === live.repliesSig;
       live.repliesSig = sig;
       B._currentReplies = reps;
-      sweepIfSeen(reps);
-      // The last try did arrive (the answer got lost): drop the draft.
-      var rd = ((store.drafts && store.drafts.replies) || {})[r.arg];
-      var landed = rd && rd.id && !inFlight[rd.id] && reps.filter(function (x) { return x.id === rd.id; })[0];
-      if (landed && arrived(Object.assign(rd, { pid: r.arg }), landed)) { clearReply(r.arg); toast("Your last reply did go out 💛"); }
+      lookIfSeen(reps);
       if (parseHash().name === "q" && parseHash().arg === r.arg) { if (same) patchReactions(); else rerender(); }
     }, healListener("replies", "load replies"));
   }
@@ -4249,12 +4251,7 @@
       live.postsSig = sig;
       B.posts = posts;
       keepFeed(posts);
-      sweepIfSeen(posts);
-      var out = askDraft.id && !inFlight[askDraft.id] && posts.filter(function (p) { return p.id === askDraft.id; })[0];
-      if (out && arrived(askDraft, out)) {
-        askDraft = freshAsk(); keepDrafts(); toast("Your last post did go out 💛");
-        if (r.name === "ask") rerender();
-      }
+      lookIfSeen(posts);
       // On #q only re-render when the post first shows up (direct link / just
       // posted); otherwise a feed update would wipe focus while she types a reply.
       // A reactions-only change (same sig) never re-renders: patchReactions().
@@ -4353,7 +4350,7 @@
           window.Backend.onAuth(function(u) {
             window.Backend.user = u;
             authKnown = true;
-            if (u) { claimStore(u); syncKept(); sweep(); } else { clearTimeout(kept.timer); kept = freshKept(null); }
+            if (u) { claimStore(u); syncKept(); lookForTries(); } else { clearTimeout(kept.timer); kept = freshKept(null); }
             // Mirror the saved push choice so the Me toggle matches every device.
             if (u && window.Backend.getPushPref) window.Backend.getPushPref(u.uid).then(function (pp) {
               if (store.notifyNewPosts !== pp.notifyNewPosts || store.notifyReplies !== pp.notifyReplies) {

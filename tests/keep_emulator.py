@@ -312,388 +312,361 @@ async def story(browser, live, folder):
         check("the post arrived but the answer was lost: no second copy", hits and n == 1 and not left, (hits, n, left))
     await part("lost answer", lost_answer)
 
-    async def changed_since():
-        """The first try lands, the answer is lost, and she changes it before trying again."""
-        said = []
-        a.page.on("dialog", lambda d: said.append(d.message))
-        for title, relisten in (("Named first try", False), ("Second first try", True)):
+    # What becomes of a try whose answer never came, or came late. Nothing may ever be deleted
+    # except by her own tap; she is told what is up and whether it has her name.
+    where = {}
+
+    class Form:
+        """The post form, or the reply box under one post."""
+        def __init__(self, kind):
+            self.kind, self.post = kind, kind == "post"
+            self.box, self.send, self.anon = ("#ask-body", "#ask-post", "ask-anon") if self.post else ("#reply-text", "#reply-send", "reply-anon")
+            self.path = "#ask" if self.post else "#q/" + where["pid"]
+
+        async def up(self, text):
+            r = await e.rest(c.query, "owner", "posts" if self.post else "replies", "body", v=text, **({} if self.post else {"parent": "/posts/" + where["pid"]}))
+            return [(d["document"]["name"].split("/")[-1], "uid" in d["document"]["fields"]) for d in json.loads(r[1]) if "document" in d]
+
+        async def go(self, page=None):
+            page = page or a.page
+            await page.evaluate("(h) => { location.hash = h; }", self.path)
+            await page.locator(self.box).wait_for()
+
+        async def anonymous(self, on, page=None):
+            sw = (page or a.page).locator("[data-act='%s']" % self.anon)
+            if await sw.get_attribute("aria-checked") != on and await sw.is_enabled():
+                await sw.click()
+
+        async def write(self, text, anon="false", page=None):
+            page = page or a.page
+            if self.post:
+                await page.fill("#ask-title", "Title of " + text)
+            await page.fill(self.box, text)
+            await self.anonymous(anon, page)
+
+        async def tap(self, page=None, wait=True):
+            """Tap Send. A redraw between finger down and up can swallow a tap, as for her: tap again."""
+            page = page or a.page
+            look = "(b) => { const x = document.querySelector(b); return JSON.stringify([location.hash, x && x.matches(':disabled'), !!document.querySelector('#ask-post:disabled, #reply-send:disabled'), x && x.value, document.querySelector('#toast').textContent, !!document.querySelector('#went-out')]); }"
+            await page.evaluate("() => { document.querySelector('#toast').textContent = ''; }")
+            was = await page.evaluate(look, self.box)
+            for n in range(2):
+                await page.locator(self.send).first.click()
+                for _ in range(15):
+                    if await page.evaluate(look, self.box) != was:
+                        break
+                    await page.wait_for_timeout(100)
+                else:
+                    print("NOTE tap %d on Send did nothing (%s): %s" % (n + 1, self.kind, was))
+                    continue
+                break
+            if wait:
+                await page.wait_for_function("(b) => { const x = document.querySelector(b); return !x || !x.matches(':disabled'); }", arg=self.box, timeout=35000)
+
+        async def draft(self):
+            return [await a.page.input_value(self.box), await a.page.get_attribute("[data-act='%s']" % self.anon, "aria-checked")]
+
+        async def lost(self, text, anon="false", online=True):
+            """It lands, the phone never hears back, and the app says Not sent."""
             hits = []
-            del said[:]
 
             async def lose(r):
-                hits.append(1)
+                hits.append(r.request)
                 if len(hits) == 1:
                     await r.fetch()
                     await a.ctx.set_offline(True)
                 await r.abort()
-            await a.go("#ask")
-            await a.page.fill("#ask-title", title)
-            if await a.page.get_attribute("[data-act='ask-anon']", "aria-checked") == "true":
-                await a.click("[data-act='ask-anon']")
-            await a.page.evaluate("() => { Backend._unsubPosts(); }")  # the feed is not listening meanwhile
+            await reopen(a)
+            await self.go()
+            await self.write(text, anon)
+            await a.page.wait_for_timeout(500)  # past the start-up, which listens again
+            await a.page.evaluate("() => { Backend._unsubPosts(); Backend._unsubReplies && Backend._unsubReplies(); }")
             await a.ctx.route("**/*:commit*", lose)
-            await a.click("#ask-post")
-            await a.page.wait_for_function("document.querySelector('#toast').textContent.includes('Not sent.')", timeout=45000)
+            await self.tap(wait=False)
+            await self.not_sent()
             await a.ctx.unroute("**/*:commit*", lose)
-            await a.ctx.set_offline(False)
-            first = await copies(title)
-            await a.page.fill("#ask-body", "Changed since")
-            await a.click("[data-act='ask-anon']")
-            if relisten:
-                await reopen(a)
-                await a.page.wait_for_timeout(700)
-                await a.go("#ask")
-            else:
-                await a.click("#ask-post")
-                await a.page.wait_for_timeout(1500)
-            got = [await a.page.evaluate("location.hash"), await a.page.input_value("#ask-title"), await a.page.input_value("#ask-body"), await a.page.get_attribute("[data-act='ask-anon']", "aria-checked")]
-            how = "the feed shows it" if relisten else "she taps Post again"
-            check("first try landed unseen, she went anonymous, %s: the named one is taken down, she is told, new version kept" % how,
-                  first == 1 and got == ["#ask", title, "Changed since", "true"] and any("so we took it down" in x for x in said + SAID) and await copies(title) == 0, (first, got, said, SAID))
-            await a.click("#ask-post")
-            await a.page.wait_for_function("location.hash.startsWith('#q/')")
-            new = await e.fields("posts/" + (await a.page.evaluate("location.hash"))[3:])
-            check("... and sending it really is anonymous, and the only copy", new.get("anon") in (True, "true") and "uid" not in new and new.get("body") == "Changed since" and await copies(title) == 1, new)
-        hits = []
-
-        async def lose_reply(r):
-            hits.append(1)
-            if len(hits) == 1:
-                await r.fetch()
-                await a.ctx.set_offline(True)
-            await r.abort()
-        await a.go("#q/" + p["hidden"])
-        await a.page.locator("#reply-text").wait_for()
-        await a.page.fill("#reply-text", "First reply")
-        await a.page.evaluate("() => { Backend._unsubReplies(); }")
-        await a.ctx.route("**/*:commit*", lose_reply)
-        await a.click("#reply-send")
-        await a.page.wait_for_function("document.querySelector('#toast').textContent.includes('Not sent.')", timeout=45000)
-        await a.ctx.unroute("**/*:commit*", lose_reply)
-        await a.page.fill("#reply-text", "Second thoughts")
-        await reopen(a)
-        await a.go("#q/" + p["hidden"])
-        await a.has(".answers", "First reply")
-        await a.page.wait_for_timeout(300)
-        got = await a.page.input_value("#reply-text")
-        check("a reply landed unseen and she rewrote it: told so, new words kept", got == "Second thoughts" and any("first try did go out" in x for x in SAID), (got, SAID))
-        await a.click("#reply-send")
-        await a.has(".answers", "Second thoughts")
-        n = (await e.fields("posts/" + p["hidden"]))["replyCount"]
-        check("... and both are counted once each", int(n) == 2, n)
-    await part("changed since", changed_since)
-
-    async def mid_send():
-        """She changes it, goes anonymous or empties the box while the first, named try is on its way.
-        A named one must not stay up once she has chosen anonymous."""
-        async def lost(r):
-            await r.abort()
-        pid = await a.ask("One for slow replies", "x", False)
-        for box, send, anon, path in (("#ask-body", "#ask-post", "ask-anon", "#ask"), ("#reply-text", "#reply-send", "reply-anon", "#q/" + pid)):
-            for how in ("lands", "fails", "app closed", "emptied", "words only", "stuck"):
-                what, go, held = "%s, %s: " % (path[:4], how), asyncio.Event(), []
-                old, new = "Old %s %s" % (path[:2], how), "New %s %s" % (path[:2], how)
-
-                async def slow(r):
-                    held.append(1)
-                    try:
-                        if how in ("app closed", "emptied") and len(held) == 1:
-                            await r.fetch()
-                        await go.wait()
-                        if how == "stuck" and len(held) == 1:
-                            await a.ctx.route("**/*:commit*", lost)  # it lands; taking it down fails
-                        await (r.continue_() if how in ("lands", "words only", "stuck") else r.abort())
-                    except Exception:
-                        pass
-
-                async def anonymous(on):
-                    if await a.page.get_attribute("[data-act='%s']" % anon, "aria-checked") != on:
-                        await a.click("[data-act='%s']" % anon)
-
-                async def sent(text):
-                    r = await e.rest(c.query, "owner", "posts" if path == "#ask" else "replies", "body", v=text, **({} if path == "#ask" else {"parent": "/posts/" + pid}))
-                    return r[1].count('"fields"'), '"uid"' in r[1]
-                await reopen(a)
-                await a.go(path)
-                await a.page.locator(box).wait_for()
-                if path == "#ask":
-                    await a.page.fill("#ask-title", "Slow one " + how)
-                await anonymous("false")
-                await a.page.fill(box, old)
-                await a.page.evaluate("() => { Backend._unsubPosts(); Backend._unsubReplies && Backend._unsubReplies(); }")
-                await a.ctx.route("**/*:commit*", slow)
-                await a.click(send)
-                await a.page.wait_for_timeout(700)
-                if how != "emptied":
-                    await a.page.fill(box, new)
-                    await anonymous("true")
-                    if how == "words only":  # she changes her mind back: only the words differ
-                        await anonymous("false")
-                    said = await a.page.evaluate("document.querySelector('#toast').textContent")
-                    check(what + "told at the switch that the first is going out with her name", "still being sent with your name" in said, said)
-                if how == "app closed":
-                    await a.page.close()
-                    go.set()
-                    await reopen(a)
-                elif how == "fails" or how == "emptied":
-                    await a.ctx.set_offline(True)
-                go.set()
-                if how in ("fails", "emptied"):
-                    await a.page.wait_for_function("document.querySelector('#toast').textContent.includes('Not sent.')", timeout=45000)
-                if how == "stuck":
-                    for _ in range(60):
-                        if SAID:
-                            break
-                        await a.page.wait_for_timeout(500)
-                    check(what + "taking it down fails: she is told it is still up", any("couldn't take it down" in x for x in SAID) and (await sent(old))[0] == 1, SAID)
-                    await a.ctx.unroute("**/*:commit*", lost)
-                    await a.ctx.unroute("**/*:commit*", slow)
-                    await a.click(send)
-                await a.ctx.unroute("**/*:commit*", slow)
+            if online:
                 await a.ctx.set_offline(False)
-                if how == "emptied":
-                    if path == "#ask":
-                        await a.page.fill("#ask-title", "")
-                    await a.page.fill(box, "")
-                    if path == "#ask":
-                        await a.page.fill("#ask-title", "Slow one again")
-                    await a.page.fill(box, new)
-                    await anonymous("true")
-                    await a.click(send)
-                await a.page.wait_for_timeout(1500)
-                if how == "app closed":  # before she goes anywhere near that post or the form
-                    got = (await sent(old))[0]
-                    check(what + "opening the app is enough: taken down and told", got == 0 and any("so we took it down" in x for x in SAID), (got, SAID))
-                    await a.go(path)
-                    await a.page.wait_for_timeout(700)
-                got = [await a.page.input_value(box) if await a.page.locator(box).count() else None, (await sent(old))[0], (await sent(new))[0]]
-                told = any(("did go out with your name on it" if how == "words only" else "so we took it down") in x for x in SAID)
-                check(what + "her new words are kept, unsent; no named one is left up once she chose anonymous, and she is told", got == [new, int(how == "words only"), 0] and told == (how != "fails"), (got, SAID))
-                await a.click(send)
-                await a.page.wait_for_timeout(1500)
-                check(what + "her next tap sends them once, as she chose", await sent(new) == (1, how == "words only"), await sent(new))
-        left = (await e.rest(c.query, "owner", "replies", parent="/posts/" + pid))[1].count('"fields"')
-        n = (await e.fields("posts/" + pid))["replyCount"]
-        check("mid-send replies: the count is the replies that are up", int(n) == left == 7, (n, left))
-    await part("mid send", mid_send)
+            return hits[0]
 
-    async def named_id():
-        """What her named try leaves behind: signal back, a return to the app, a delete by hand,
-        a sign-out, a new default. The anonymous version never gets the named one's id."""
-        pid = await a.ask("One for named ids", "x", False)
+        async def not_sent(self):
+            try:
+                await a.page.wait_for_function("document.querySelector('#toast').textContent.includes('Not sent.')", timeout=45000)
+            except Exception:
+                raise AssertionError("never said Not sent, but: " + await a.page.evaluate("[location.hash, document.querySelector('#toast').textContent, (document.querySelector('#went-out') || {}).innerText].join(' | ')"))
+            await a.page.evaluate("() => { document.querySelector('#toast').textContent = ''; }")
 
-        async def default(on):
-            """Set "anonymous by default" and wait until her account has it. Returns what it was."""
-            await a.go("#home")
-            await a.go("#me")
-            sw = a.page.locator("[data-act='toggle-anon-default']")
-            was = await sw.get_attribute("aria-checked")
-            if was != on:
-                await sw.click()
-                for _ in range(40):
-                    if str((await e.fields("profiles/" + e.ASHA)).get("anonByDefault")).lower() == on:
-                        break
-                    await a.page.wait_for_timeout(200)
-            return was
-        dflt = await default("false")
-        for post_ in (True, False):
-            box, send, anon, path, kind = ("#ask-body", "#ask-post", "ask-anon", "#ask", "post") if post_ else ("#reply-text", "#reply-send", "reply-anon", "#q/" + pid, "reply")
-
-            async def up(text):
-                r = await e.rest(c.query, "owner", "posts" if post_ else "replies", "body", v=text, **({} if post_ else {"parent": "/posts/" + pid}))
-                return [d["document"]["name"].split("/")[-1] for d in json.loads(r[1]) if "document" in d]
-
-            async def named(text, answer="lost"):
-                """A named try is on the server; the phone hears nothing (lost) or not yet (held)."""
-                go, hits = asyncio.Event(), []
-
-                async def hold(r):
-                    hits.append(1)
-                    try:
-                        if answer == "lost":
-                            if len(hits) == 1:
-                                await r.fetch()
-                                await a.ctx.set_offline(True)
-                            return await r.abort()
-                        await go.wait()
-                        await r.continue_()
-                    except Exception:
-                        pass
-                await reopen(a)
-                await a.go(path)
-                await a.page.locator(box).wait_for()
-                if post_:
-                    await a.page.fill("#ask-title", "Named id " + text)
-                if await a.page.get_attribute("[data-act='%s']" % anon, "aria-checked") == "true":
-                    await a.click("[data-act='%s']" % anon)
-                await a.page.fill(box, text)
-                await a.page.evaluate("() => { Backend._unsubPosts(); Backend._unsubReplies && Backend._unsubReplies(); }")
-                await a.ctx.route("**/*:commit*", hold)
-                await a.click(send)
-                if answer == "lost":
-                    await a.page.wait_for_function("document.querySelector('#toast').textContent.includes('Not sent.')", timeout=45000)
-                    await a.ctx.unroute("**/*:commit*", hold)
-                else:
-                    await a.page.wait_for_timeout(500)
-
-                async def release():
-                    go.set()
-                    await a.page.wait_for_timeout(100)
-                    await a.ctx.unroute("**/*:commit*", hold)
-                return release
-
-            async def wait_gone(text):
-                for _ in range(40):
-                    if not await up(text) and any("so we took it down" in x for x in SAID):
-                        break
-                    await a.page.wait_for_timeout(250)
-                return await up(text), list(SAID)
-
-            async def lost(r):
-                await r.abort()
-
-            # She is elsewhere in the app when the signal is back, or when she returns to it.
-            for how in ("signal back", "back in the app"):
-                text = "%s %s" % (kind, how)
-                await named(text)
-                await a.click("[data-act='%s']" % anon)
-                await a.go("#me")
-                if how == "back in the app":
-                    await a.page.evaluate("() => { window.addEventListener('online', (x) => x.stopImmediatePropagation(), true); }")
-                await a.ctx.set_offline(False)
-                if how == "back in the app":
-                    await a.page.wait_for_timeout(300)
-                    await a.page.evaluate("() => { window.dispatchEvent(new Event('focus')); }")
-                left, said = await wait_gone(text)
-                check("%s, %s, not on that screen: the named one is taken down and she is told" % (kind, how), not left and any("so we took it down" in x for x in said), (left, said))
-                await a.go(path)
-                await a.page.locator(box).wait_for()
-                await a.page.fill(box, "")
-                if post_:
-                    await a.page.fill("#ask-title", "")
-
-            # Taking it down fails; she deletes it by hand (or the delete works and its answer is lost).
-            for how in ("deleted by hand", "delete answer lost"):
-                text = "%s %s" % (kind, how)
-                release = await named(text, "held")
-                await a.click("[data-act='%s']" % anon)
-                await a.ctx.route("**/*:commit*", lost)
-                await release()
-                for _ in range(80):
-                    if any("couldn't take it down" in x for x in SAID):
-                        break
-                    await a.page.wait_for_timeout(250)
-                old = await up(text)
-                check("%s, %s: first she is told it is still up" % (kind, how), len(old) == 1 and any("couldn't take it down" in x for x in SAID), (old, SAID))
-                await a.ctx.unroute("**/*:commit*", lost)
-                if not old:
-                    continue
-                if post_:
-                    await b.reply(old[0], "Dear MangoAsha")
-                hits = []
-
-                async def lose(r):
-                    hits.append(1)
-                    if len(hits) == 1:
-                        await r.fetch()
-                    await r.abort()
-                if how == "delete answer lost":
-                    await a.ctx.route("**/*:commit*", lose)
-                call_ = "Backend.deletePost('%s')" % old[0] if post_ else "Backend.deleteReply('%s', '%s')" % (pid, old[0])
-                if how == "delete answer lost":
-                    await a.page.evaluate("() => %s.catch(() => 0)" % call_)
-                    await a.ctx.unroute("**/*:commit*", lose)
-                else:
-                    await a.page.evaluate("(p) => { location.hash = '#q/' + p; }", old[0] if post_ else pid)
-                    if post_:
-                        await a.page.locator("#post-%s [data-act='post-menu']" % old[0]).first.click()
-                        await a.click("[data-act='post-delete']")
-                        await a.toast("Post deleted")
-                    else:
-                        for _ in range(2):  # draws the screen again; listening again would let the app take it down first
-                            await a.click("[data-act='reply-anon']")
-                        await a.click("#answer-%s [data-act='answer-menu']" % old[0])
-                        await a.click("#answer-delete")
-                        await a.toast("Reply deleted")
-                await a.go(path)
-                await a.page.locator(box).wait_for()
-                kept = [await a.page.input_value(box), await a.page.get_attribute("[data-act='%s']" % anon, "aria-checked")]
-                for _ in range(2):  # the first tap may only tell her the named one is off
-                    if not await up(text) and await a.page.locator(send).count():
-                        await a.click(send)
-                        await a.page.wait_for_timeout(1500)
-                new = await up(text)
-                check("%s, %s: her anonymous version goes out once, under a new id" % (kind, how), kept == [text, "true"] and len(new) == 1 and new != old, (kept, old, new))
-                if post_ and new:
-                    r = await e.rest(c.query, "owner", "replies", parent="/posts/" + new[0])
-                    check("post, %s: ... with none of the replies to the named one" % how, "Dear MangoAsha" not in r[1], r)
-
-            # Signing out while the named try is on its way and she has chosen anonymous.
-            for how in ("works", "fails"):
-                text = "%s sign-out %s" % (kind, how)
-                release = await named(text, "held")
-                await a.click("[data-act='%s']" % anon)
-                await a.go("#me")
-                await a.click("#sign-out")
-                await a.page.wait_for_timeout(300)
-                if how == "fails":
-                    await a.ctx.route("**/*:commit*", lost)
-                await release()
-                await a.page.locator("#google-signin").wait_for(timeout=20000)
-                left = await up(text)
-                ok = not left and any("so we took it down" in x for x in SAID) if how == "works" else len(left) == 1 and any("your first try may be up with your name" in x for x in SAID)
-                check("%s, signing out mid-send, taking it down %s: %s" % (kind, how, "it is off first" if how == "works" else "she is asked before she leaves"), ok, (left, SAID))
-                await a.ctx.unroute("**/*:commit*", lost)
-                await a.click("#google-signin")
-                await a.says("MangoAsha")
-
-        # "Anonymous by default" changed while a named post is on its way.
-        for how in ("default on", "switched, then default on and off"):
-            text = "Post, " + how
-            post_ = True
-
-            async def up(text):
-                r = await e.rest(c.query, "owner", "posts", "body", v=text)
-                return [d["document"]["name"].split("/")[-1] for d in json.loads(r[1]) if "document" in d]
-            go = asyncio.Event()
+        async def held(self, text, anon="false", lands=True):
+            """The first try hangs (lands: the server has it already). Returns what lets it go."""
+            go, hits = asyncio.Event(), []
 
             async def hold(r):
-                await go.wait()
-                await r.continue_()
+                hits.append(1)
+                try:
+                    if len(hits) > 1:
+                        return await r.continue_()
+                    got = await r.fetch() if lands else None
+                    await go.wait()
+                    await (r.fulfill(response=got) if lands else r.continue_())
+                except Exception:
+                    pass
             await reopen(a)
-            await default("false")
-            await a.go("#ask")
-            await a.page.fill("#ask-title", "Default changed")
-            await a.page.fill("#ask-body", text)
-            if await a.page.get_attribute("[data-act='ask-anon']", "aria-checked") == "true":
-                await a.click("[data-act='ask-anon']")
+            await self.go()
+            await self.write(text, anon)
             await a.ctx.route("**/*:commit*", hold)
-            await a.click("#ask-post")
-            await a.page.wait_for_timeout(500)
-            if how != "default on":
-                await a.click("[data-act='ask-anon']")
-            await a.go("#me")
-            await a.click("[data-act='toggle-anon-default']")
-            await a.page.wait_for_timeout(500)
-            told = await a.page.evaluate("document.querySelector('#toast').textContent")
-            if how != "default on":
-                await a.go("#home")  # the switch is off limits until the first change is saved
-                await a.go("#me")
-                await a.click("[data-act='toggle-anon-default']")
-            go.set()
-            for _ in range(40):
-                if any("so we took it down" in x for x in SAID):
+            await self.tap(wait=False)
+            await a.page.wait_for_timeout(700)
+
+            async def release():
+                go.set()
+                await a.page.wait_for_timeout(600)
+                await a.ctx.unroute("**/*:commit*", hold)
+            return release
+
+    async def told(*words, page=None):
+        try:
+            await (page or a.page).wait_for_function("(w) => { const n = document.querySelector('#went-out'); return n && w.every((x) => n.innerText.includes(x)); }", arg=list(words), timeout=12000)
+            return True
+        except Exception:
+            return False
+
+    async def refuse(r):
+        await r.abort()
+
+    async def choose(act):
+        await a.click("#went-out [data-act='%s']" % act)
+        await a.page.wait_for_function("!document.querySelector('#went-out')")
+
+    async def default(on):
+        """Set "anonymous by default"; wait until her account has it."""
+        await a.go("#home")
+        await a.go("#me")
+        sw = a.page.locator("[data-act='toggle-anon-default']")
+        if await sw.get_attribute("aria-checked") != on:
+            await sw.click()
+            for _ in range(30):
+                if str((await e.fields("profiles/" + e.ASHA)).get("anonByDefault")).lower() == on:
                     break
-                await a.page.wait_for_timeout(250)
-            await a.ctx.unroute("**/*:commit*", hold)
-            left = await up(text)
-            check("mid-send, %s: told, and the named post is taken down" % how, not left and "We will take it down" in told and any("so we took it down" in x for x in SAID), (left, told, SAID))
-            await default("false")
-            await a.go("#ask")
+                await a.page.wait_for_timeout(200)
+        await a.page.wait_for_timeout(800)
+
+    async def locked(f):
+        text = f.kind + " while sending"
+        release = await f.held(text, lands=False)
+        ctl = [f.box, "[data-act='%s']" % f.anon, f.send] + (["#ask-title", "[data-act='ask-circle']", "#ask-photo-btn", "[data-act='ask-intent']"] if f.post else [])
+        on = [x for x in ctl if await a.page.locator(x).first.is_enabled()]
+        check(f.kind + ", sending: words, circle, photo, anonymous switch and Send are locked", not on, on)
+        await a.go("#me")
+        await f.go()
+        check(f.kind + ", sending: still locked after leaving the screen and coming back", not await a.page.is_enabled(f.box))
+        await release()
+        await a.page.wait_for_timeout(900)
+        got = await f.up(text)
+        await f.go()
+        check(f.kind + ", sent: once, with her name; the form is empty and open again", len(got) == 1 and got[0][1] and await a.page.is_enabled(f.box) and not await a.page.input_value(f.box), got)
+
+    async def deadline(f):
+        text = f.kind + " past the deadline"
+        for changed in (False, True):
+            body = text + (" changed" if changed else "")
+            release, t0 = await f.held(body, lands=False), time.time()
+            await f.not_sent()
+            took = time.time() - t0
+            check("%s, no answer for %.0f s: she is told, and the form is open with her words" % (f.kind, took), took < 34 and await f.draft() == [body, "false"] and await a.page.is_enabled(f.send), await f.draft())
+            if changed:
+                await f.write(body + " by her", "true")
+            await release()
+            if changed:
+                check(f.kind + " lands after the deadline, draft changed: she is told it has her name, her draft is kept", await told("with your name on it", "Delete it", "Keep it") and await f.draft() == [body + " by her", "true"], await f.draft())
+                await choose("out-delete")
+                check(f.kind + ": ... Delete it takes down that one only", not await f.up(body) and await f.draft() == [body + " by her", "true"])
+                await f.tap()
+                await a.page.wait_for_timeout(1200)
+                check(f.kind + ": ... and her changed one goes out anonymously, once", [x[1] for x in await f.up(body + " by her")] == [False], await f.up(body + " by her"))
+            else:
+                await a.page.wait_for_timeout(1200)
+                await f.go()
+                check(f.kind + " lands after the deadline, draft unchanged: it counts as sent", len(await f.up(body)) == 1 and not await a.page.input_value(f.box) and not await a.page.locator("#went-out").count())
+
+    async def anon_kept(f):
+        """Fault 1: her anonymous try is up; a later named one fails; she goes back to anonymous."""
+        text = f.kind + " fault 1"
+        await f.lost(text, "true", online=False)
+        await f.anonymous("false")
+        await f.tap()
+        await f.not_sent()
+        await f.anonymous("true")
+        await a.ctx.set_offline(False)
+        for _ in range(24):
+            if SAID or not await a.page.input_value(f.box):
+                break
+            await a.page.wait_for_timeout(500)
+        got = await f.up(text)
+        check(f.kind + ", fault 1: her anonymous one stays up, counts as sent, and nothing says it had her name", [x[1] for x in got] == [False] and not any("your name" in x for x in SAID) and not await a.page.input_value(f.box) and not await a.page.locator("#went-out").count(), (got, SAID))
+
+    async def deleted_meanwhile(f):
+        """Fault 2: it is up while still sending, and she deletes it by hand."""
+        text = f.kind + " fault 2"
+        await reopen(a)
+        await f.go()
+        await f.write(text)
+        # Held above the SDK: while a commit itself hangs, the SDK shows her nothing new.
+        await a.page.evaluate("(k) => { const real = Backend[k]; Backend[k] = (...x) => { Backend[k] = real; return real(...x).then((r) => new Promise((ok) => { window.__answer = () => ok(r); })); }; }", "addPost" if f.post else "addReply")
+        await f.tap(wait=False)
+        await a.page.wait_for_function("!!window.__answer")
+        await f.anonymous("true")  # d3b6949 let her
+        got = await f.up(text)
+        await a.go("#home" if f.post else f.path)
+        await a.click("#%s-%s [data-act='%s-menu']" % ("post" if f.post else "answer", got[0][0], "post" if f.post else "answer"))
+        await a.click("#sheet [data-act='post-delete']" if f.post else "#answer-delete")
+        await a.toast("deleted")
+        await a.page.evaluate("window.__answer()")
+        await a.page.wait_for_timeout(500)
+        await f.go()
+        noted = await a.page.evaluate("[localStorage['momsakhi.tries.v1'], localStorage['aangan.demo.v1']].join()")
+        await f.write(text + " again", "true")
+        await f.tap()
+        await a.page.wait_for_timeout(1500)
+        again = await f.up(text + " again")
+        check(f.kind + ", fault 2: deleted by hand mid-send, it stays deleted, no empty id is kept, and her next one goes out anonymously", not await f.up(text) and '{"id":null' not in noted and [x[1] for x in again] == [False], (again, noted[:300]))
+        await reopen(a)
+        await signout(a)
+        await a.click("#google-signin")
+        await a.says("MangoAsha")
+        check(f.kind + ", fault 2: ... and signing out works", True)
+
+    async def always_told(f):
+        """Fault 3: a named one is up, she wants it anonymous, and deleting keeps failing."""
+        text = f.kind + " fault 3"
+        await f.lost(text, online=False)
+        await f.write(text + " mine", "true")
+        await a.ctx.route("**/*:commit*", refuse)
+        await reopen(a)  # and she never opens that post or form
+        check(f.kind + ", fault 3: opening the app is enough to be told it is up with her name", await told("with your name on it", text, "Delete it", "Keep it"), SAID)
+        await a.click("#went-out [data-act='out-delete']")
+        try:
+            await a.page.wait_for_function("(document.querySelector('.went-out-failed') || {}).innerText", timeout=33000)
+        except Exception:
+            pass
+        check(f.kind + ", fault 3: a delete that fails says so and the notice stays", await told("couldn't delete it", "still up") and len(await f.up(text)) == 1)
+        await reopen(a)
+        check(f.kind + ", fault 3: ... also after opening the app again", await told("with your name on it"))
+        await a.ctx.unroute("**/*:commit*", refuse)
+        await f.go()
+        await f.tap()
+        await a.toast("First choose what to do")
+        check(f.kind + ", fault 3: nothing more goes out before she has chosen", not await f.up(text + " mine"))
+        await choose("out-delete")
+        await a.page.wait_for_timeout(300)
+        check(f.kind + ", fault 3: her tap deletes it, and her draft is still there", not await f.up(text) and await f.draft() == [text + " mine", "true"], await f.draft())
+        await f.tap()
+        await a.page.wait_for_timeout(1200)
+        check(f.kind + ", fault 3: ... and goes out anonymously", [x[1] for x in await f.up(text + " mine")] == [False])
+
+    async def default_changed(f):
+        """Fault 4: "anonymous by default" turned on after a failed try, and during one."""
+        text = "post fault 4"
+        await f.lost(text)
+        await a.page.wait_for_timeout(800)
+        await default("true")
+        await a.page.wait_for_timeout(1500)
+        check("post, fault 4: turning on anonymous by default leaves her earlier post up", len(await f.up(text)) == 1, SAID)
+        await default("false")
+        release = await f.held(text + " mid-send")
+        await default("true")
+        await release()
+        await a.page.wait_for_timeout(1200)
+        got = await f.up(text + " mid-send")
+        check("post, fault 4: ... also while it is being sent", len(got) == 1 and got[0][1] and not any("took it down" in x for x in SAID), (got, SAID))
+        await default("false")
+        await f.lost(text + " choice", online=False)
+        await a.go("#me")
+        await a.click("[data-act='toggle-anon-default']")
+        await f.go()
+        check("post, fault 4: ... and a draft already tried keeps her own choice", await f.draft() == [text + " choice", "false"], await f.draft())
+        await a.ctx.set_offline(False)
+        await reopen(a)
+        await default("true")
+        await default("false")
+
+    async def unrelated(f):
+        """Fault 5: box emptied, something else written; and the same draft in a second tab."""
+        text = f.kind + " fault 5"
+        await f.lost(text)
+        if f.post:
             await a.page.fill("#ask-title", "")
-            await a.page.fill("#ask-body", "")
-        await default(dflt)
-    await part("named id", named_id)
+        await a.page.fill(f.box, "")
+        await f.write(text + " something else", "true")
+        await f.tap()
+        seen = await told("with your name on it", text)
+        await a.page.wait_for_timeout(800)
+        check(f.kind + ", fault 5: something unrelated deletes nothing; she is asked about the earlier one", seen and len(await f.up(text)) == 1 and not any("took it down" in x for x in SAID), SAID)
+        await choose("out-keep")
+        await f.tap()
+        await a.page.wait_for_timeout(1200)
+        check(f.kind + ", fault 5: Keep it keeps it, and the other goes out anonymously under its own id", [x[1] for x in await f.up(text)] == [True] and [x[1] for x in await f.up(text + " something else")] == [False])
+        await reopen(a)
+        await a.page.wait_for_timeout(700)
+        check(f.kind + ", fault 5: ... and she is not asked again", not await a.page.locator("#went-out").count())
+
+    async def two_tabs(f):
+        text = f.kind + " fault 5 in two tabs"
+        await reopen(a)
+        two = await a.ctx.new_page()
+        two.on("dialog", lambda d: asyncio.ensure_future(d.accept()))
+        await two.goto(a.base + "/index.html?emu=1#home")
+        await two.wait_for_function(READY)
+        await f.go(two)
+        await two.evaluate("() => { Backend._unsubPosts(); Backend._unsubReplies && Backend._unsubReplies(); }")
+        await f.lost(text)
+        await a.page.evaluate("() => 0")
+        await f.anonymous("true", two)  # first: the same words with her name would count as sent
+        await f.write(text, "true", two)
+        await f.tap(two)
+        seen = await told("with your name on it", page=two)
+        check(f.kind + ", fault 5: a second tab does not send its anonymous copy past the named one", seen and [x[1] for x in await f.up(text)] == [True], await f.up(text))
+        if seen:
+            await two.click("#went-out [data-act='out-delete']")
+            await two.wait_for_function("!document.querySelector('#went-out')")
+        await two.close()
+
+    async def comes_back(f):
+        """Signed out in between; deleted by hand and then landed again by Firestore's own retry."""
+        text = f.kind + " comes back"
+        first = await f.lost(text, online=False)
+        await f.write(text + " changed", "true")
+        await a.ctx.set_offline(False)
+        await signout(a)
+        left = await a.page.evaluate("([w, u]) => JSON.stringify(Object.entries(localStorage)).includes(w) || localStorage['momsakhi.tries.v1'].includes(u)", [text, e.ASHA])
+        await a.click("#google-signin")
+        await a.says("MangoAsha")
+        check(f.kind + ", signed out and in: she is told it went out with her name, and neither words nor account stayed on the phone", await told("with your name on it", text) and not left, (left, SAID))
+        old = (await f.up(text))[0][0]
+        await a.go("#home" if f.post else f.path)
+        await a.click("#%s-%s [data-act='%s-menu']" % ("post" if f.post else "answer", old, "post" if f.post else "answer"))
+        await a.click("#sheet [data-act='post-delete']" if f.post else "#answer-delete")
+        await a.toast("deleted")
+        check(f.kind + ", deleted by hand: the notice goes too", not await a.page.locator("#went-out").count() and not await f.up(text))
+        code = await a.page.evaluate("async ([u, b, h]) => (await fetch(u, { method: 'POST', body: b, headers: h })).status", [first.url, first.post_data, {k: v for k, v in first.headers.items() if k in ("authorization", "content-type")}])
+        back = await f.up(text)
+        await a.go("#me")
+        await a.page.evaluate("() => { window.dispatchEvent(new Event('focus')); }")
+        check(f.kind + ", landed again after that: she is told again", code == 200 and len(back) == 1 and await told("with your name on it"), (code, back))
+        await choose("out-delete")
+        check(f.kind + ": ... and can delete it again", not await f.up(text))
+
+    if "--only" not in sys.argv or any(x in sys.argv[-1] for x in ("sending", "deadline", "fault", "comes back")):
+        where["pid"] = await a.ask("One for tries", "x", False)
+    for kind in ("post", "reply"):
+        if where:
+            form = Form(kind)
+            for name, fn in (("sending", locked), ("deadline", deadline), ("fault 1", anon_kept), ("fault 2", deleted_meanwhile), ("fault 3", always_told),
+                             ("fault 4", default_changed), ("fault 5", unrelated), ("fault 5 tabs", two_tabs), ("comes back", comes_back)):
+                if name != "fault 4" or form.post:
+                    await part(name, lambda: fn(form))
+                    await a.ctx.unroute_all()
+                    await a.ctx.route("**/*", a.route)
+                    await a.ctx.set_offline(False)
 
     async def expired():
         """The session ends by itself: her words wait for her, and only for her."""
@@ -861,9 +834,9 @@ def main():
     java, jar = e.tools()
     # As if these rules had gone live on 1 December 2026: replies made now are "after".
     text = open(e.APP + "/firestore.rules").read()
-    assert text.count("timestamp.date(2027, 1, 1)") == 1
+    assert text.count("timestamp.date(2027, 1, 2)") == 1
     with open(RULES, "w") as f:
-        f.write(text.replace("timestamp.date(2027, 1, 1)", "timestamp.date(2026, 12, 1)"))
+        f.write(text.replace("timestamp.date(2027, 1, 2)", "timestamp.date(2026, 12, 1)"))
     for name in ("firebase-app.js", "firebase-firestore.js"):
         with urllib.request.urlopen(e.SDK + name, timeout=8) as r:
             e.sdk[name] = r.read()
