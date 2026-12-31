@@ -57,9 +57,9 @@
     <h2><span aria-hidden="true">🗂️</span> What we store</h2>
     <div class="card">
       <p>When you sign in with Google, we receive your <b>name, email address and profile photo</b> from Google. We keep your name and email on your private profile so we know the account is yours.</p>
-      <p>We also store what you add: your nickname, the stages and languages you pick, your <b>city if you add it</b>, your <b>posts and replies</b> (any photo you attach to a post, and whether each one is anonymous), the <b>reactions</b> you give, any posts you report, <b>meetups</b> you host or RSVP to, the <b>hellos and private messages</b> you send, which moms you ignore or block in chat, and <b>feedback notes</b> you send (with the page you sent them from and your browser type).</p>
+      <p>We also store what you add: your nickname, the stages and languages you pick, your <b>city if you add it</b>, your <b>posts and replies</b> (any photo you attach to a post, and whether each one is anonymous), the <b>reactions</b> you give, any posts you report, <b>meetups</b> you host or RSVP to, the <b>hellos and private messages</b> you send, which moms you ignore or block, the posts you <b>save or hide</b>, and <b>feedback notes</b> you send (with the page you sent them from and your browser type).</p>
       <p>When you join with an invite code, we also note <b>which code you used and when you joined</b>, so moderators can manage beta invites.</p>
-      <p>All of this lives in <b>Google Firebase</b> (Firebase Authentication and Cloud Firestore). A few settings are also kept in your browser on this device.</p>
+      <p>All of this lives in <b>Google Firebase</b> (Firebase Authentication and Cloud Firestore). The moms you block and the posts you save or hide are kept in a private list on your account that no other mom and no moderator can open in the app. A few settings, and any post or reply you haven’t sent yet, are kept only in your browser on this device; signing out clears unsent ones.</p>
     </div>
   </section>
 
@@ -115,7 +115,7 @@
   <section>
     <h2><span aria-hidden="true">🗑️</span> Deleting your account and data</h2>
     <div class="card">
-      <p>Sign in, tap <b>“Send feedback”</b> and write <b>“Delete my account”</b>. Because you are signed in, we know which account it is. We will delete your account and the data linked to it (profile, Nearby entry, posts, replies, reactions, meetups, RSVPs, hellos, private chats and feedback) <b>within 30 days</b>.</p>
+      <p>Sign in, tap <b>“Send feedback”</b> and write <b>“Delete my account”</b>. Because you are signed in, we know which account it is. We will delete your account and the data linked to it (profile, Nearby entry, your blocked, saved and hidden lists, posts, replies, reactions, meetups, RSVPs, hellos, private chats and feedback) <b>within 30 days</b>.</p>
     </div>
   </section>
 
@@ -133,7 +133,7 @@
     </div>
   </section>
 
-  <p class="foot" id="privacy-updated">Last updated: 28 December 2026</p>
+  <p class="foot" id="privacy-updated">Last updated: 31 December 2026</p>
   <p class="foot"><a class="open" href="../#home">Open MomSakhi</a></p>
 </main>
 </body>

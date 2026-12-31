@@ -1166,7 +1166,7 @@ const h = pv.html;
 ['Who can join', '18 and over', 'What we store', 'Google Firebase', 'What other moms see', 'Anonymous mom',
  'Anonymous posts', 'Not medical advice', 'local emergency number', 'href="#safety"', 'Community rules',
  'No ads, selling or spam', 'medical misinformation', 'Moderators may remove', 'Delete my account',
- 'within 30 days', 'Send feedback', 'never sell your data', 'Changes to these terms', 'Last updated: 28 December 2026'
+ 'within 30 days', 'Send feedback', 'never sell your data', 'Changes to these terms', 'Last updated: 31 December 2026'
 ].forEach(function (s) { ok(h.includes(s), 'missing: ' + s); });
 ok(!h.includes('@'), 'privacy page must not contain any email address');
 ok(!/mailto:/i.test(h), 'privacy page must not contain mailto');

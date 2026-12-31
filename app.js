@@ -2237,7 +2237,7 @@
   // "Send feedback" while signed in, which ties the request to her account uid.
   // NOT LEGAL ADVICE: a plain-language draft for a small beta. Have a lawyer review
   // it (incl. India's DPDP Act and GDPR/US state laws for moms abroad) before launch.
-  var PRIVACY_UPDATED = "28 December 2026";
+  var PRIVACY_UPDATED = "31 December 2026";
   function privacySection(emoji, title, body) {
     return '<section class="settings-group privacy-sec"><h3><span aria-hidden="true">' + emoji + "</span> " + title + '</h3><div class="card privacy-card">' + body + "</div></section>";
   }
@@ -2253,9 +2253,9 @@
         "<p>Signing in with Google only tells us you have a Google account \u2014 we don\u2019t check identity or gender. " + name + " is a moderated community, so please keep it kind and report anything that feels off.</p>") +
       privacySection("🗂️", "What we store",
         "<p>When you sign in with Google, we receive your <b>name, email address and profile photo</b> from Google. We keep your name and email on your private profile so we know the account is yours.</p>" +
-        "<p>We also store what you add: your nickname, the stages and languages you pick, your <b>city if you add it</b>, your <b>posts and replies</b> (any photo you attach to a post, and whether each one is anonymous), the <b>reactions</b> you give, any posts you report, <b>meetups</b> you host or RSVP to, the <b>hellos and private messages</b> you send, which moms you ignore or block in chat, and <b>feedback notes</b> you send (with the page you sent them from and your browser type).</p>" +
+        "<p>We also store what you add: your nickname, the stages and languages you pick, your <b>city if you add it</b>, your <b>posts and replies</b> (any photo you attach to a post, and whether each one is anonymous), the <b>reactions</b> you give, any posts you report, <b>meetups</b> you host or RSVP to, the <b>hellos and private messages</b> you send, which moms you ignore or block, the posts you <b>save or hide</b>, and <b>feedback notes</b> you send (with the page you sent them from and your browser type).</p>" +
         "<p>When you join with an invite code, we also note <b>which code you used and when you joined</b>, so moderators can manage beta invites.</p>" +
-        "<p>All of this lives in <b>Google Firebase</b> (Firebase Authentication and Cloud Firestore). A few settings are also kept in your browser on this device.</p>") +
+        "<p>All of this lives in <b>Google Firebase</b> (Firebase Authentication and Cloud Firestore). The moms you block and the posts you save or hide are kept in a private list on your account that no other mom and no moderator can open in the app. A few settings, and any post or reply you haven’t sent yet, are kept only in your browser on this device; signing out clears unsent ones.</p>") +
       privacySection("👀", "What other moms see",
         "<p>Other moms see your <b>nickname</b> (or <b>\u201cAnonymous mom\u201d</b>), your posts, your replies and reaction counts. They <b>never</b> see your email address, and your profile is readable only by you.</p>" +
         "<p>If you turn on <b>Nearby</b>, other moms who turned it on in the same city also see your <b>nickname and city</b>. Never your exact location, and nothing about your posts. It is off unless you turn it on; turning it off, removing your city or signing out deletes that entry.</p>" +
@@ -2279,7 +2279,7 @@
         "<li>Respect privacy: don\u2019t share another person\u2019s photos or personal details.</li></ul>" +
         "<p>Moderators may remove posts or replies that break these rules, and may remove accounts that keep breaking them.</p>") +
       privacySection("🗑️", "Deleting your account and data",
-        "<p>Sign in, tap <b>\u201cSend feedback\u201d</b> and write <b>\u201cDelete my account\u201d</b>. Because you are signed in, we know which account it is. We will delete your account and the data linked to it (profile, Nearby entry, posts, replies, reactions, meetups, RSVPs, hellos, private chats and feedback) <b>within 30 days</b>.</p>") +
+        "<p>Sign in, tap <b>\u201cSend feedback\u201d</b> and write <b>\u201cDelete my account\u201d</b>. Because you are signed in, we know which account it is. We will delete your account and the data linked to it (profile, Nearby entry, your blocked, saved and hidden lists, posts, replies, reactions, meetups, RSVPs, hellos, private chats and feedback) <b>within 30 days</b>.</p>") +
       privacySection("🚫", "No ads, no selling",
         "<p>We don\u2019t show ads and we never sell your data.</p>") +
       privacySection("📝", "Changes to these terms",
