@@ -371,8 +371,8 @@ class TestRealModeHardening(unittest.TestCase):
             self.assertTrue(calls, "app.js never calls Backend.%s" % name)
             for start in calls:
                 # The promise chain for each call must end in a .catch within the
-                # same statement block (before the next `break;` or 1500 chars).
-                window = self.app[start:start + 1500]
+                # same statement block (before the next `break;` or 1800 chars).
+                window = self.app[start:start + 1800]
                 end = window.find("break;")
                 if end > 0:
                     window = window[:end]
@@ -2443,7 +2443,7 @@ class TestPostTypesTipsKidCirclesAnon(unittest.TestCase):
 
     def test_attached_photo_is_sent_with_the_post_and_rules_cap_it_at_330000(self):
         # The bug: the photo only lived on the optimistic local copy and vanished.
-        self.assertIn("askDraft.intent, askDraft.photo, askDraft.id).then(", self.app)
+        self.assertIn("first.intent, first.photo, first.id).then(", self.app)
         self.assertEqual(self.rules.count("photo[0:23] == 'data:image/jpeg;base64,'"), 2)  # create and edit
         self.assertEqual(self.rules.count("photo.size() <= 330000"), 2)
         self.assertIn("var PHOTO_MAX = 300000;", self.app)

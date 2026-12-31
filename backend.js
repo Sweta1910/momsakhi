@@ -327,7 +327,7 @@
         return runTransaction(db, function(tx) { write(tx); return Promise.resolve(); }).then(function() { return ref; }, function(e) {
           return getDoc(ref).catch(function() { throw e; }).then(function(s) {
             if (!s.exists()) throw e;
-            if (!Backend.sameWords(s.data(), data)) throw { code: "already-sent" };
+            if (!Backend.sameWords(s.data(), data)) throw { code: "already-sent", anon: !!s.data().anon };
             return ref;
           });
         });
@@ -390,13 +390,13 @@
         });
       };
 
-      Backend.addReport = function(postId, reason, reporterUid) {
-        return addDoc(collection(db, "reports"), {
+      Backend.addReport = function(postId, reason, reporterUid, replyId) {
+        return addDoc(collection(db, "reports"), Object.assign(replyId ? { replyId: replyId } : {}, {
           postId: str(postId, "unknown"),
           reason: str(reason, "reported"),
           reporterUid: reporterUid,
           createdAt: serverTimestamp()
-        });
+        }));
       };
 
       // serverTimestamps: "estimate" gives our own just-written docs a local time

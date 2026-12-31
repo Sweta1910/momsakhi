@@ -13,6 +13,7 @@ import urllib.request
 
 import chat_rules_emulator as c
 import e2e_all_emulator as e
+from meetups_rules_emulator import delete as em_delete, write as em_write
 import meetups_rules_emulator as em
 from meetups_rules_emulator import check
 from playwright.async_api import async_playwright
@@ -45,7 +46,19 @@ async def story(browser, base):
     await a.click("[data-act='report-done']")
     await a.toast("moderator will review")
     got = (await e.rest(c.query, "owner", "reports", "postId", v=pids[0]))[1]
-    check("a report about a reply says which reply", "TulipBela" in got and "A sharp reply" in got, got)
+    check("a report about a reply names it by id and copies neither its words nor its author's name", '"replyId"' in got and "TulipBela" not in got and "A sharp reply" not in got, got)
+    await e.rest(em_write, "owner", "moderators/" + e.ASHA, {"ok": True}, ())
+    await a.page.reload()
+    await a.page.wait_for_timeout(1500)
+    await a.go("#mod")
+    await a.has(".mod-reply", "A sharp reply")
+    await a.click(".mod-actions a")
+    await a.click(".answers [data-act='answer-menu']")
+    check("a moderator sees the reported reply and can delete it", await a.page.locator("#answer-delete").count() == 1)
+    await a.page.keyboard.press("Escape")
+    await a.page.evaluate("document.querySelector('#sheet [data-act=\"sheet-close\"]')?.click()")
+    await e.rest(em_delete, "owner", "moderators/" + e.ASHA)
+    await a.page.reload()
 
     await a.go("#home")
     await a.page.locator("#post-" + pids[1]).wait_for()

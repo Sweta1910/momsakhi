@@ -346,12 +346,12 @@ async def story(browser, live, folder):
                 await a.page.wait_for_timeout(1500)
             got = [await a.page.evaluate("location.hash"), await a.page.input_value("#ask-title"), await a.page.input_value("#ask-body"), await a.page.get_attribute("[data-act='ask-anon']", "aria-checked")]
             how = "the feed shows it" if relisten else "she taps Post again"
-            check("first try landed unseen, she went anonymous, %s: told so, new version kept, nothing claimed" % how,
-                  first == 1 and got == ["#ask", title, "Changed since", "true"] and any("first try did go out" in x for x in said + SAID) and await copies(title) == 1, (first, got, said, SAID))
+            check("first try landed unseen, she went anonymous, %s: the named one is taken down, she is told, new version kept" % how,
+                  first == 1 and got == ["#ask", title, "Changed since", "true"] and any("so we took it down" in x for x in said + SAID) and await copies(title) == 0, (first, got, said, SAID))
             await a.click("#ask-post")
             await a.page.wait_for_function("location.hash.startsWith('#q/')")
             new = await e.fields("posts/" + (await a.page.evaluate("location.hash"))[3:])
-            check("... and sending it as well really is anonymous", new.get("anon") in (True, "true") and "uid" not in new and new.get("body") == "Changed since" and await copies(title) == 2, new)
+            check("... and sending it really is anonymous, and the only copy", new.get("anon") in (True, "true") and "uid" not in new and new.get("body") == "Changed since" and await copies(title) == 1, new)
         hits = []
 
         async def lose_reply(r):
@@ -380,6 +380,121 @@ async def story(browser, live, folder):
         n = (await e.fields("posts/" + p["hidden"]))["replyCount"]
         check("... and both are counted once each", int(n) == 2, n)
     await part("changed since", changed_since)
+
+    async def mid_send():
+        """She changes it, goes anonymous or empties the box while the first, named try is on its way.
+        A named one must not stay up once she has chosen anonymous."""
+        async def lost(r):
+            await r.abort()
+        pid = await a.ask("One for slow replies", "x", False)
+        for box, send, anon, path in (("#ask-body", "#ask-post", "ask-anon", "#ask"), ("#reply-text", "#reply-send", "reply-anon", "#q/" + pid)):
+            for how in ("lands", "fails", "app closed", "emptied", "words only") + (("stuck",) if path != "#ask" else ()):
+                what, go, held = "%s, %s: " % (path[:4], how), asyncio.Event(), []
+                old, new = "Old %s %s" % (path[:2], how), "New %s %s" % (path[:2], how)
+
+                async def slow(r):
+                    held.append(1)
+                    try:
+                        if how in ("app closed", "emptied") and len(held) == 1:
+                            await r.fetch()
+                        await go.wait()
+                        if how == "stuck" and len(held) == 1:
+                            await a.ctx.route("**/*:commit*", lost)  # it lands; taking it down fails
+                        await (r.continue_() if how in ("lands", "words only", "stuck") else r.abort())
+                    except Exception:
+                        pass
+
+                async def anonymous(on):
+                    if await a.page.get_attribute("[data-act='%s']" % anon, "aria-checked") != on:
+                        await a.click("[data-act='%s']" % anon)
+
+                async def sent(text):
+                    r = await e.rest(c.query, "owner", "posts" if path == "#ask" else "replies", "body", v=text, **({} if path == "#ask" else {"parent": "/posts/" + pid}))
+                    return r[1].count('"fields"'), '"uid"' in r[1]
+                await reopen(a)
+                await a.go(path)
+                await a.page.locator(box).wait_for()
+                if path == "#ask":
+                    await a.page.fill("#ask-title", "Slow one " + how)
+                await anonymous("false")
+                await a.page.fill(box, old)
+                await a.page.evaluate("() => { Backend._unsubPosts(); Backend._unsubReplies && Backend._unsubReplies(); }")
+                await a.ctx.route("**/*:commit*", slow)
+                await a.click(send)
+                await a.page.wait_for_timeout(700)
+                if how != "emptied":
+                    await a.page.fill(box, new)
+                    await anonymous("true")
+                    if how == "words only":  # she changes her mind back: only the words differ
+                        await anonymous("false")
+                    said = await a.page.evaluate("document.querySelector('#toast').textContent")
+                    check(what + "told at the switch that the first is going out with her name", "still being sent with your name" in said, said)
+                if how == "app closed":
+                    await a.page.close()
+                    go.set()
+                    await reopen(a)
+                elif how == "fails" or how == "emptied":
+                    await a.ctx.set_offline(True)
+                go.set()
+                if how in ("fails", "emptied"):
+                    await a.page.wait_for_function("document.querySelector('#toast').textContent.includes('Not sent.')", timeout=25000)
+                if how == "stuck":
+                    for _ in range(60):
+                        if SAID:
+                            break
+                        await a.page.wait_for_timeout(500)
+                    check(what + "taking it down fails: she is told it is still up", any("couldn't take it down" in x for x in SAID) and (await sent(old))[0] == 1, SAID)
+                    await a.ctx.unroute("**/*:commit*", lost)
+                    await a.ctx.unroute("**/*:commit*", slow)
+                    await a.click(send)
+                await a.ctx.unroute("**/*:commit*", slow)
+                await a.ctx.set_offline(False)
+                if how == "emptied":
+                    if path == "#ask":
+                        await a.page.fill("#ask-title", "")
+                    await a.page.fill(box, "")
+                    if path == "#ask":
+                        await a.page.fill("#ask-title", "Slow one again")
+                    await a.page.fill(box, new)
+                    await anonymous("true")
+                    await a.click(send)
+                await a.page.wait_for_timeout(1500)
+                if how == "app closed":
+                    await a.go(path)
+                    await a.page.wait_for_timeout(700)
+                got = [await a.page.input_value(box) if await a.page.locator(box).count() else None, (await sent(old))[0], (await sent(new))[0]]
+                told = any(("did go out with your name on it" if how == "words only" else "so we took it down") in x for x in SAID)
+                check(what + "her new words are kept, unsent; no named one is left up once she chose anonymous, and she is told", got == [new, int(how == "words only"), 0] and told == (how != "fails"), (got, SAID))
+                await a.click(send)
+                await a.page.wait_for_timeout(1500)
+                check(what + "her next tap sends them once, as she chose", await sent(new) == (1, how == "words only"), await sent(new))
+        left = (await e.rest(c.query, "owner", "replies", parent="/posts/" + pid))[1].count('"fields"')
+        n = (await e.fields("posts/" + pid))["replyCount"]
+        check("mid-send replies: the count is the replies that are up", int(n) == left == 7, (n, left))
+    await part("mid send", mid_send)
+
+    async def expired():
+        """The session ends by itself: her words wait for her, and only for her."""
+        for who, back in (("herself", e.ASHA), ("the next mom", e.CHITRA)):
+            await reopen(a)
+            await a.go("#ask")
+            await a.page.fill("#ask-title", "Waiting words")
+            await a.page.evaluate("() => Backend.signOut()")
+            await a.page.locator("#google-signin").wait_for()
+            await a.page.evaluate("location.hash = '#ask'")
+            await a.page.wait_for_timeout(300)
+            seen = "Waiting words" in await a.page.content()
+            await a.page.evaluate("(g) => { localStorage['mine'] = localStorage['test.google']; localStorage['test.google'] = g || localStorage['test.google']; }", e.Phone.google(back) if back == e.CHITRA else None)
+            await a.click("#google-signin")
+            await a.says("NeemChitra" if back == e.CHITRA else "MangoAsha")
+            await a.go("#ask")
+            got = [await a.page.input_value("#ask-title"), "Waiting words" in await a.page.evaluate("localStorage['aangan.demo.v1']")]
+            check("session expired, then %s signs in" % who, not seen and got == (["Waiting words", True] if back == e.ASHA else ["", False]), (seen, got))
+        await signout(a)
+        await a.page.evaluate("localStorage['test.google'] = localStorage['mine']")
+        await a.click("#google-signin")
+        await a.says("MangoAsha")
+    await part("expired", expired)
 
     async def full_phone():
         await a.go("#ask")
@@ -544,7 +659,7 @@ def main():
             live = os.path.join(folder, "live")
             tar = subprocess.run(["git", "-C", e.APP, "archive", e.LIVE], capture_output=True, check=True).stdout
             tarfile.open(fileobj=io.BytesIO(tar)).extractall(live)
-            asyncio.run(asyncio.wait_for(run(live, folder), 240))
+            asyncio.run(asyncio.wait_for(run(live, folder), 480))
     except Exception as x:
         check("the story ran to the end", False, repr(x) + " ".join(traceback.format_tb(x.__traceback__)[-4:]))
     finally:

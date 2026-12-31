@@ -134,6 +134,12 @@ def rules():
     no("21 messages in a report", report("amy", [mid(i) for i in range(21)]))
     no("chat report under a random id", report("amy", [mid(2)], rid="random1"))
     yes("a post report still works", write("amy", "reports/p1", {"postId": "abc", "reason": "Spam", "reporterUid": "amy"}))
+    aboutreply = {"postId": "abc", "replyId": "r1", "reason": "Spam", "reporterUid": "amy"}
+    yes("a report that names a reply works", write("amy", "reports/p2", aboutreply))
+    yes("... a moderator reads it", get("mod", "reports/p2"))
+    no("... another mom can't", get("bea", "reports/p2"))
+    no("... nor send one in someone else's name", write("bea", "reports/p3", aboutreply))
+    no("... nor a signed-out visitor", write(None, "reports/p4", aboutreply))
     yes("moderator closes the report", delete("mod", "reports/chat_%s_amy" % CHAT))
     no("closed report closes the message again", get("mod", "chats/%s/messages/%s" % (CHAT, mid(2))))
 
