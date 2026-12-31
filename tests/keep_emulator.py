@@ -481,10 +481,21 @@ async def story(browser, live, folder):
         """What her named try leaves behind: signal back, a return to the app, a delete by hand,
         a sign-out, a new default. The anonymous version never gets the named one's id."""
         pid = await a.ask("One for named ids", "x", False)
-        await a.go("#me")
-        dflt = await a.page.get_attribute("[data-act='toggle-anon-default']", "aria-checked")
-        if dflt == "true":
-            await a.click("[data-act='toggle-anon-default']")
+
+        async def default(on):
+            """Set "anonymous by default" and wait until her account has it. Returns what it was."""
+            await a.go("#home")
+            await a.go("#me")
+            sw = a.page.locator("[data-act='toggle-anon-default']")
+            was = await sw.get_attribute("aria-checked")
+            if was != on:
+                await sw.click()
+                for _ in range(40):
+                    if str((await e.fields("profiles/" + e.ASHA)).get("anonByDefault")).lower() == on:
+                        break
+                    await a.page.wait_for_timeout(200)
+            return was
+        dflt = await default("false")
         for post_ in (True, False):
             box, send, anon, path, kind = ("#ask-body", "#ask-post", "ask-anon", "#ask", "post") if post_ else ("#reply-text", "#reply-send", "reply-anon", "#q/" + pid, "reply")
 
@@ -650,6 +661,7 @@ async def story(browser, live, folder):
                 await go.wait()
                 await r.continue_()
             await reopen(a)
+            await default("false")
             await a.go("#ask")
             await a.page.fill("#ask-title", "Default changed")
             await a.page.fill("#ask-body", text)
@@ -676,16 +688,11 @@ async def story(browser, live, folder):
             await a.ctx.unroute("**/*:commit*", hold)
             left = await up(text)
             check("mid-send, %s: told, and the named post is taken down" % how, not left and "We will take it down" in told and any("so we took it down" in x for x in SAID), (left, told, SAID))
-            await a.go("#me")
-            if await a.page.get_attribute("[data-act='toggle-anon-default']", "aria-checked") == "true":
-                await a.click("[data-act='toggle-anon-default']")
-                await a.page.wait_for_timeout(300)
+            await default("false")
             await a.go("#ask")
             await a.page.fill("#ask-title", "")
             await a.page.fill("#ask-body", "")
-        if dflt == "true":
-            await a.go("#me")
-            await a.click("[data-act='toggle-anon-default']")
+        await default(dflt)
     await part("named id", named_id)
 
     async def expired():
