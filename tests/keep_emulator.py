@@ -655,13 +655,87 @@ async def story(browser, live, folder):
         await choose("out-delete")
         check(f.kind + ": ... and can delete it again", not await f.up(text))
 
-    if "--only" not in sys.argv or any(x in sys.argv[-1] for x in ("sending", "deadline", "fault", "comes back")):
+    async def left_behind(*ids):
+        """Which of these ids, or her account's hash, this phone still holds. The saved feed is
+        left out: it is the same public list on every phone."""
+        return await a.page.evaluate("""async ([ids, uid]) => {
+            let all = JSON.stringify(Object.entries(localStorage).filter((x) => x[0] !== 'momsakhi.feed.v1').concat(Object.entries(sessionStorage)));
+            const done = (r) => new Promise((ok, no) => { r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
+            for (const { name } of await indexedDB.databases()) {
+                const db = await done(indexedDB.open(name));
+                for (const s of db.objectStoreNames) {
+                    const o = db.transaction(s).objectStore(s);
+                    all += JSON.stringify(await Promise.all([done(o.getAllKeys()), done(o.getAll())]));
+                }
+                db.close();
+            }
+            let h = 0;
+            for (const c of uid) h = (h * 31 + c.charCodeAt(0)) | 0;
+            return ids.concat(uid.length + ':' + h).filter((x) => all.includes(x));
+        }""", [list(ids), e.ASHA])
+
+    async def anon_forgotten(f):
+        """An anonymous try with no answer: once she is signed out, nothing here says it was hers."""
+        async def back_in():
+            await a.ctx.set_offline(False)
+            await a.click("#google-signin")
+            await a.says("MangoAsha")
+
+        async def expire():
+            await a.page.evaluate("() => Backend.signOut()")
+            await a.page.locator("#google-signin").wait_for()
+
+        async def next_mom():
+            await a.page.evaluate("(g) => { localStorage['mine'] = localStorage['test.google']; localStorage['test.google'] = g; }", e.Phone.google(e.CHITRA))
+            await a.page.evaluate("() => { Backend.signInWithGoogle(); }")
+            await a.page.wait_for_function("(u) => Backend.user && Backend.user.uid === u", arg=e.CHITRA)
+
+        for how, leave in (("she signs out", lambda: signout(a)), ("the session ends by itself", expire), ("a second mom signs in over her", next_mom)):
+            await a.page.evaluate("localStorage.removeItem('momsakhi.tries.v1')")  # named ones from other parts stay, by design
+            text = "%s, unanswered, %s" % (f.kind, how)
+            await f.lost(text, "true", online=False)
+            up = await f.up(text)
+            before = await left_behind(up[0][0])
+            await leave()
+            await a.page.wait_for_timeout(500)
+            left = await left_behind(up[0][0])
+            check("anonymous %s arrived, answer lost, %s: no post id or account hash is left" % (f.kind, how), len(up) == 1 and not up[0][1] and len(before) == 2 and not left, (up, before, left))
+            if leave is next_mom:
+                await a.ctx.set_offline(False)
+                await signout(a)
+                await a.page.evaluate("localStorage['test.google'] = localStorage['mine']")
+            await back_in()
+
+        text = f.kind + " lands after she left"
+        release = await f.held(text, "true", lands=False)
+        await signout(a)
+        early = await left_behind()
+        await release()
+        for _ in range(30):
+            up = await f.up(text)
+            if up:
+                break
+            await a.page.wait_for_timeout(200)
+        await a.page.wait_for_timeout(1000)
+        left = await left_behind(*[x[0] for x in up])
+        check("anonymous %s, signed out while it was going out, lands late: no post id or account hash is left" % f.kind, len(up) == 1 and not up[0][1] and not early and not left, (up, early, left))
+
+        await a.page.evaluate("""() => { const t = (id, anon, days) => ({ id, pid: null, anon, who: 'x', at: Date.now() - days * 864e5 });
+            localStorage['momsakhi.tries.v1'] = JSON.stringify([t('old-anon', true, 8), t('old-named', false, 8), t('new-named', false, 6)]); }""")
+        await a.page.reload()
+        await a.page.locator("#google-signin").wait_for()
+        kept = await a.page.evaluate("JSON.parse(localStorage['momsakhi.tries.v1']).map((t) => t.id)")
+        check("opened signed out: tries older than a week are gone, a newer named one stays", kept == ["new-named"], kept)
+        await a.page.evaluate("localStorage.removeItem('momsakhi.tries.v1')")
+        await back_in()
+
+    if "--only" not in sys.argv or any(x in sys.argv[-1] for x in ("anon forgotten", "sending", "deadline", "fault", "comes back")):
         where["pid"] = await a.ask("One for tries", "x", False)
     for kind in ("post", "reply"):
         if where:
             form = Form(kind)
             for name, fn in (("sending", locked), ("deadline", deadline), ("fault 1", anon_kept), ("fault 2", deleted_meanwhile), ("fault 3", always_told),
-                             ("fault 4", default_changed), ("fault 5", unrelated), ("fault 5 tabs", two_tabs), ("comes back", comes_back)):
+                             ("fault 4", default_changed), ("fault 5", unrelated), ("fault 5 tabs", two_tabs), ("comes back", comes_back), ("anon forgotten", anon_forgotten)):
                 if name != "fault 4" or form.post:
                     await part(name, lambda: fn(form))
                     await a.ctx.unroute_all()

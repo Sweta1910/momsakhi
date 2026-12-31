@@ -156,7 +156,10 @@
   // Never redraw under her fingers.
   function rerenderIdle() { var a = document.activeElement; if (!a || !/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)) rerender(); }
   // Another mom's phone copy must not reach this one, on screen or in her account.
-  function claimStore(u) { if (store.memberUid && store.memberUid !== u.uid) { store = freshStore(); dropDrafts(); } }
+  function claimStore(u) {
+    if (store.memberUid && store.memberUid !== u.uid) { store = freshStore(); dropDrafts(); }
+    keepTries(tries().filter(function (t) { return !t.anon || t.who === hash(u.uid); }));
+  }
 
   // An anonymous post carries no uid, so ask the private author record (readable only by
   // its author and moderators) whether it is hers, then open the menu. True = wait.
@@ -1332,7 +1335,9 @@
   // Every try to send leaves a note on this phone: {id, pid, anon, who, at, ok}, never the
   // words, and her account only as a hash. Its answer can get lost, and Firestore can still land it after we gave up. So
   // until ok (she knows it is up) the server is asked for that id on launch, on return, on
-  // reconnect and before she sends again. Kept apart from her store, to outlive a sign-out.
+  // reconnect and before she sends again. Kept apart from her store: a named one outlives a
+  // sign-out. An anonymous one never does, or the next person on this phone could tell whose
+  // post it is (dropDrafts, claimStore). None is kept past a week.
   // Nothing is ever deleted by itself: she is told (wentOut) and chooses.
   var TRY_KEY = "momsakhi.tries.v1", triesRam = null, SEND_MAX = 30000;
   var sending = {};  // the post, or the reply by its post's id, being sent now: that form is locked
@@ -1345,6 +1350,7 @@
   function keepTries(list) {
     try { localStorage.setItem(TRY_KEY, JSON.stringify(list)); triesRam = null; } catch (e) { triesRam = list; }
   }
+  keepTries(tries().filter(function (t) { return t.at > Date.now() - 7 * 864e5; }));
   // Hers, not known to be up, and not being sent right now. pid: only that form's.
   function openTries(pid) {
     var u = window.Backend && window.Backend.user;
@@ -2819,8 +2825,14 @@
   // mine: the session ended by itself. Her drafts wait in her store, unseen, for her to sign
   // in again; anyone else signing in wipes them (claimStore).
   function dropDrafts(mine) {
-    if (!mine) keepTries(tries().filter(function (t) { return !t.ok; }));
-    if (!mine && store.drafts && Object.keys(store.drafts).length) { store.drafts = {}; save(); }
+    var left = tries().filter(function (t) { return !t.anon && (mine || !t.ok); }), d = store.drafts || {}, replies = d.replies || {};
+    keepTries(left);
+    if (!mine) store.drafts = {};
+    // A waiting draft keeps its try's id only while that try is kept.
+    else [d.ask].concat(Object.keys(replies).map(function (p) { return replies[p]; })).forEach(function (x) {
+      if (x && !byId(left, x.id)) x.id = x.sig = null;
+    });
+    if (Object.keys(d).length) save();
     askDraft = Object.assign(freshAsk(), store.drafts && store.drafts.ask); meetDraft = {};
     replyDraft = { pid: null, text: "", anon: null, nudge: null };
     draftSig = JSON.stringify(store.drafts || {});
