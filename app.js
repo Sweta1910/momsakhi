@@ -1337,7 +1337,8 @@
   // until ok (she knows it is up) the server is asked for that id on launch, on return, on
   // reconnect and before she sends again. Kept apart from her store: a named one outlives a
   // sign-out. An anonymous one never does, or the next person on this phone could tell whose
-  // post it is (dropDrafts, claimStore). None is kept past a week.
+  // post it is (dropDrafts, claimStore). None is kept past a week, except a named one the
+  // server hasn't been asked about yet (checkTries): she must still hear that it is up.
   // Nothing is ever deleted by itself: she is told (wentOut) and chooses.
   var TRY_KEY = "momsakhi.tries.v1", triesRam = null, SEND_MAX = 30000;
   var sending = {};  // the post, or the reply by its post's id, being sent now: that form is locked
@@ -1350,7 +1351,7 @@
   function keepTries(list) {
     try { localStorage.setItem(TRY_KEY, JSON.stringify(list)); triesRam = null; } catch (e) { triesRam = list; }
   }
-  keepTries(tries().filter(function (t) { return t.at > Date.now() - 7 * 864e5; }));
+  keepTries(tries().filter(function (t) { return t.at > Date.now() - 7 * 864e5 || (!t.anon && !t.ok); }));
   // Hers, not known to be up, and not being sent right now. pid: only that form's.
   function openTries(pid) {
     var u = window.Backend && window.Backend.user;
@@ -2823,8 +2824,19 @@
   var fbDraft = freshFeedback();
   // Signed out: nothing she typed but didn't send may show for the next mom on this phone.
   // mine: the session ended by itself. Her drafts wait in her store, unseen, for her to sign
-  // in again; anyone else signing in wipes them (claimStore).
+  // in again; anyone else signing in wipes them (claimStore). Which anonymous posts are hers
+  // doesn't wait there: her account knows (checkingAnon). If another tab signed her out, her
+  // store is gone from the phone, and this tab must not put its old copy back.
   function dropDrafts(mine) {
+    if (mine) {
+      var there = store;
+      try { there = JSON.parse(localStorage.getItem(STORE_KEY)) || {}; } catch (e) { /* storage is off: only this tab has it */ }
+      if (there.memberUid !== store.memberUid) { store = freshStore(); mine = false; }
+      else {
+        store.myAnon = {};
+        if (!Object.keys(store.drafts || {}).length) store.drafts = there.drafts || {};  // written in another tab
+      }
+    }
     var left = tries().filter(function (t) { return !t.anon && (mine || !t.ok); }), d = store.drafts || {}, replies = d.replies || {};
     keepTries(left);
     if (!mine) store.drafts = {};
@@ -2832,7 +2844,7 @@
     else [d.ask].concat(Object.keys(replies).map(function (p) { return replies[p]; })).forEach(function (x) {
       if (x && !byId(left, x.id)) x.id = x.sig = null;
     });
-    if (Object.keys(d).length) save();
+    if (mine || Object.keys(d).length) save();
     askDraft = Object.assign(freshAsk(), store.drafts && store.drafts.ask); meetDraft = {};
     replyDraft = { pid: null, text: "", anon: null, nudge: null };
     draftSig = JSON.stringify(store.drafts || {});
@@ -4298,6 +4310,8 @@
     app.addEventListener("input", onInput);
     document.addEventListener("keydown", onKey);
     window.addEventListener("online", reviveListeners);
+    // Signed out in another tab: forget her here too, or the next save would write her back.
+    window.addEventListener("storage", function (e) { if (e.key === STORE_KEY && !e.newValue) { store = freshStore(); dropDrafts(); } });
     document.addEventListener("visibilitychange", resumeFeed);
     window.addEventListener("pageshow", resumeFeed);
     window.addEventListener("focus", resumeFeed);

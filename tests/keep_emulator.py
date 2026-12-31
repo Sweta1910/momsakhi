@@ -378,8 +378,9 @@ async def story(browser, live, folder):
                 await r.abort()
             await reopen(a)
             await self.go()
+            await a.page.wait_for_timeout(800)  # past the start-up, which listens again and redraws the box
             await self.write(text, anon)
-            await a.page.wait_for_timeout(500)  # past the start-up, which listens again
+            await a.page.wait_for_timeout(300)
             await a.page.evaluate("() => { Backend._unsubPosts(); Backend._unsubReplies && Backend._unsubReplies(); }")
             await a.ctx.route("**/*:commit*", lose)
             await self.tap(wait=False)
@@ -412,6 +413,7 @@ async def story(browser, live, folder):
                     pass
             await reopen(a)
             await self.go()
+            await a.page.wait_for_timeout(800)  # past the start-up, as in lost()
             await self.write(text, anon)
             await a.ctx.route("**/*:commit*", hold)
             await self.tap(wait=False)
@@ -656,10 +658,10 @@ async def story(browser, live, folder):
         check(f.kind + ": ... and can delete it again", not await f.up(text))
 
     async def left_behind(*ids):
-        """Which of these ids, or her account's hash, this phone still holds. The saved feed is
-        left out: it is the same public list on every phone."""
+        """Which of these words, or her account's id or hash, this phone still holds. The saved feed is
+        left out: it is the same public list on every phone; so is the stand-in Google window's own note."""
         return await a.page.evaluate("""async ([ids, uid]) => {
-            let all = JSON.stringify(Object.entries(localStorage).filter((x) => x[0] !== 'momsakhi.feed.v1').concat(Object.entries(sessionStorage)));
+            let all = JSON.stringify(Object.entries(localStorage).filter((x) => !['momsakhi.feed.v1', 'mine', 'test.google'].includes(x[0])).concat(Object.entries(sessionStorage)));
             const done = (r) => new Promise((ok, no) => { r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); });
             for (const { name } of await indexedDB.databases()) {
                 const db = await done(indexedDB.open(name));
@@ -671,7 +673,7 @@ async def story(browser, live, folder):
             }
             let h = 0;
             for (const c of uid) h = (h * 31 + c.charCodeAt(0)) | 0;
-            return ids.concat(uid.length + ':' + h).filter((x) => all.includes(x));
+            return ids.concat(uid, uid.length + ':' + h).filter((x) => all.includes(x));
         }""", [list(ids), e.ASHA])
 
     async def anon_forgotten(f):
@@ -692,14 +694,23 @@ async def story(browser, live, folder):
 
         for how, leave in (("she signs out", lambda: signout(a)), ("the session ends by itself", expire), ("a second mom signs in over her", next_mom)):
             await a.page.evaluate("localStorage.removeItem('momsakhi.tries.v1')")  # named ones from other parts stay, by design
+            sure = "%s, sent, %s" % (f.kind, how)
+            await reopen(a)
+            await f.go()
+            await a.page.wait_for_timeout(800)
+            await f.write(sure, "true")
+            await f.tap()
+            await a.page.wait_for_timeout(1000)
             text = "%s, unanswered, %s" % (f.kind, how)
             await f.lost(text, "true", online=False)
-            up = await f.up(text)
-            before = await left_behind(up[0][0])
+            up = await f.up(text) + await f.up(sure)
+            before = await left_behind(*[x[0] for x in up])
             await leave()
             await a.page.wait_for_timeout(500)
-            left = await left_behind(up[0][0])
-            check("anonymous %s arrived, answer lost, %s: no post id or account hash is left" % (f.kind, how), len(up) == 1 and not up[0][1] and len(before) == 2 and not left, (up, before, left))
+            left = await left_behind(*[x[0] for x in up])
+            stays = [e.ASHA] if leave is expire else []  # her unsent words wait under her account id
+            check("anonymous %s sent, another's answer lost, %s: no post id or account hash is left%s" % (f.kind, how, "" if stays else ", nor her account id"),
+                  [x[1] for x in up] == [False, False] and len(before) == 4 and left == stays, (up, before, left))
             if leave is next_mom:
                 await a.ctx.set_offline(False)
                 await signout(a)
@@ -721,12 +732,43 @@ async def story(browser, live, folder):
         check("anonymous %s, signed out while it was going out, lands late: no post id or account hash is left" % f.kind, len(up) == 1 and not up[0][1] and not early and not left, (up, early, left))
 
         await a.page.evaluate("""() => { const t = (id, anon, days) => ({ id, pid: null, anon, who: 'x', at: Date.now() - days * 864e5 });
-            localStorage['momsakhi.tries.v1'] = JSON.stringify([t('old-anon', true, 8), t('old-named', false, 8), t('new-named', false, 6)]); }""")
+            localStorage['momsakhi.tries.v1'] = JSON.stringify([t('old-anon', true, 8), Object.assign(t('old-sure', false, 8), { ok: true }), t('old-named', false, 8), t('new-named', false, 6)]); }""")
         await a.page.reload()
         await a.page.locator("#google-signin").wait_for()
         kept = await a.page.evaluate("JSON.parse(localStorage['momsakhi.tries.v1']).map((t) => t.id)")
-        check("opened signed out: tries older than a week are gone, a newer named one stays", kept == ["new-named"], kept)
+        check("opened signed out: old tries are gone, except a named one nobody has looked up", kept == ["old-named", "new-named"], kept)
         await a.page.evaluate("localStorage.removeItem('momsakhi.tries.v1')")
+        await back_in()
+
+        text = f.kind + " named, back after 8 days"
+        await f.lost(text, online=False)
+        await f.write(text + " changed", "true")  # the same words would count as sent before she leaves
+        await a.ctx.set_offline(False)
+        await signout(a)
+        await a.page.evaluate("() => { const k = 'momsakhi.tries.v1'; localStorage[k] = JSON.stringify(JSON.parse(localStorage[k]).map((t) => Object.assign(t, { at: t.at - 8 * 864e5 }))); }")
+        await a.page.reload()
+        await back_in()
+        check("named %s arrived, answer lost, she is back after 8 days: she is told it has her name" % f.kind, await told("with your name on it", text) and len(await f.up(text)) == 1, await f.up(text))
+        if await a.page.locator("#went-out").count():
+            await choose("out-delete")
+
+        words = f.kind + " held in a second tab"
+        await a.page.evaluate("localStorage.removeItem('momsakhi.tries.v1')")  # the named one she just deleted stays, by design
+        await reopen(a)
+        await f.go()
+        await a.page.wait_for_timeout(800)
+        await f.write(words, "true")
+        two = await a.ctx.new_page()
+        await two.goto(a.base + "/index.html?emu=1#home")
+        await two.wait_for_function(READY)
+        before = await left_behind(words)
+        await signout(a)
+        await two.evaluate("() => { Backend.signOut(); }")  # Firebase tells every tab; the stand-in tells only its own
+        await two.locator("#google-signin").wait_for()
+        await two.wait_for_timeout(1000)
+        left = await left_behind(words)
+        check("%s: signed out in one tab, the other holds her draft: it writes nothing of hers back" % f.kind, words in before and e.ASHA in before and not left, (before, left))
+        await two.close()
         await back_in()
 
     if "--only" not in sys.argv or any(x in sys.argv[-1] for x in ("anon forgotten", "sending", "deadline", "fault", "comes back")):
