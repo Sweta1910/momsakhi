@@ -33,6 +33,7 @@ import os
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from zoneinfo import ZoneInfo
@@ -249,10 +250,14 @@ def _since_users(tok):
 
 
 def send(tok, token, m):
-    msg = {"message": {"token": token,
-                       "data": {"title": m["title"], "body": m["body"], "url": m["url"], "tag": m["tag"]},
+    data = {"title": m["title"], "body": m["body"], "url": m["url"], "tag": m["tag"]}
+    # The Android app (1.0.4) only changes the #part when the address before it is the one
+    # it has open. After Android dropped the app from memory that change is lost and she
+    # lands on her old screen. An address of its own per alert makes the app load the post.
+    app_url = m["url"].replace("#", "?n=" + urllib.parse.quote(m["tag"], safe="") + "#", 1)
+    msg = {"message": {"token": token, "data": data,
                        # high: a sleeping phone shows it now, not at its next wake-up
-                       "android": {"priority": "HIGH"},
+                       "android": {"priority": "HIGH", "data": dict(data, url=app_url)},
                        "webpush": {"headers": {"Urgency": "high", "TTL": "86400"}, "fcm_options": {"link": m["url"]}}}}
     for wait in (1, 3, None):
         try:

@@ -78,3 +78,14 @@ def test_state_save_is_conditional_on_the_loaded_version(monkeypatch):
     st = {"sent": [], "_at": "v1"}
     p.save_state("t", st); p.save_state("t", {"sent": []})
     assert got == [{"updateTime": "v1"}, {"exists": False}] and st["_at"] == "v2"
+
+def test_app_gets_an_address_of_its_own_per_alert(monkeypatch):
+    """Killed in the background, the Android app drops a tap that only changes the #part of the address it has open."""
+    got = []
+    monkeypatch.setattr(p, "_req", lambda tok, url, body: got.append(body["message"]))
+    for tag in ("post-p1", "reply:p1:r1", "reply:p1:r2"):
+        p.send("t", "tok", {"title": "T", "body": "B", "url": "https://momsakhi.com/#q/p1", "tag": tag})
+    app = [m["android"]["data"]["url"] for m in got]
+    assert len({u.split("#")[0] for u in app}) == 3 and all(u.startswith("https://momsakhi.com/?n=") and u.endswith("#q/p1") for u in app)
+    assert all(m["data"]["url"] == "https://momsakhi.com/#q/p1" for m in got)  # browsers: unchanged
+    assert all(dict(m["android"]["data"], url="") == dict(m["data"], url="") for m in got)
